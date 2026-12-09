@@ -16,8 +16,11 @@ Cross-boundary contracts are in [`contracts/`](contracts/README.md).
   proposal is the default the tests will be written against unless it is
   changed. Every proposal is also listed in [Open questions](#open-questions).
 
-Nothing here is implemented yet: `backend/` contains only the migration
-runner and the migration.
+**Implemented:** token verification, E1 (`GET /budgets`), E2
+(`POST /budgets`), E4 (`DELETE /budgets/{id}`) and E1b
+(`GET /budgets/{id}`), with spent amounts, the plan limit and problem
+documents. Not yet: E3 (`PATCH`), E5 (export), E6/E7 (health), E8 and the
+over-budget email.
 
 ## Contents
 
@@ -133,6 +136,7 @@ integer (`10.0`, `"10"` and `true` are rejected).
 | # | Method | Path | Request | Success response | Errors (`status code`) |
 |---|---|---|---|---|---|
 | E1 | `GET` | `/budgets` | — | `200` `{ "period": "YYYY-MM-01", "max_budgets": 3 \| null, "budgets": [Budget] }`. Ordered by `created_at`, then `id`. Empty list is `200`, not an error. | `401 unauthorized` |
+| E1b | `GET` | `/budgets/{budget_id}` | — | `200` `Budget` | `401 unauthorized` · `404 budget_not_found` |
 | E2 | `POST` | `/budgets` | `{ "category_id": string, "limit_minor": integer }` (both required) | `201` `Budget`, `Location: /budgets-api/v1/budgets/{id}` | `401 unauthorized` · `403 budget_limit_reached` · `404 category_not_found` · `409 budget_exists` · `422 validation_error` |
 | E3 | `PATCH` | `/budgets/{budget_id}` | `{ "limit_minor"?: integer, "category_id"?: string }` — at least one. `category_id: null` is not allowed (a budget cannot be orphaned by the client). | `200` `Budget` | `401 unauthorized` · `404 budget_not_found` · `404 category_not_found` · `409 budget_exists` · `422 validation_error` |
 | E4 | `DELETE` | `/budgets/{budget_id}` | — | `204`, no body. Alert history is removed with it (FK cascade). | `401 unauthorized` · `404 budget_not_found` |

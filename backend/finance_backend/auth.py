@@ -24,10 +24,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, Protocol
 
-import psycopg
-from fastapi import Depends, Header
+from fastapi import Depends, Header, Request
 
-from finance_backend.settings import get_settings
+from finance_backend.db import Pool, get_pool
 
 log = logging.getLogger(__name__)
 
@@ -62,20 +61,21 @@ class TokenClaims:
 
 
 class UserStore(Protocol):
-    def get_session_version(self, user_id: str) -> int | None:
+    async def get_session_version(self, user_id: str) -> int | None:
         """`users.session_version` for the id, or None if there is no row."""
 
 
 class PostgresUserStore:
-    def __init__(self, database_url: str) -> None:
-        self._url = database_url
+    def __init__(self, pool: Pool) -> None:
+        self._pool = pool
 
-    def get_session_version(self, user_id: str) -> int | None:
-        with psycopg.connect(self._url) as conn:
-            row = conn.execute(
+    async def get_session_version(self, user_id: str) -> int | None:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
                 "SELECT session_version FROM users WHERE id = %s", (user_id,)
-            ).fetchone()
-        return None if row is None else row[0]
+            )
+            row = await cur.fetchone()
+        return None if row is None else row["session_version"]
 
 
 # ---------------------------------------------------------------------------
@@ -83,17 +83,17 @@ class PostgresUserStore:
 # ---------------------------------------------------------------------------
 
 
-def get_token_secret() -> str:
+def get_token_secret(request: Request) -> str:
     # Validated at startup (settings.Settings), so never missing or short here.
-    return get_settings().budgets_token_secret.get_secret_value()
+    return request.app.state.settings.budgets_token_secret.get_secret_value()
 
 
 def get_clock() -> Callable[[], int]:
     return lambda: int(time.time())
 
 
-def get_user_store() -> UserStore:
-    return PostgresUserStore(get_settings().database_url)
+def get_user_store(pool: Annotated[Pool, Depends(get_pool)]) -> UserStore:
+    return PostgresUserStore(pool)
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +216,7 @@ def _bearer_token(authorization: str | None) -> str:
 # ---------------------------------------------------------------------------
 
 
-def get_principal(
+async def get_principal(
     secret: Annotated[str, Depends(get_token_secret)],
     clock: Annotated[Callable[[], int], Depends(get_clock)],
     users: Annotated[UserStore, Depends(get_user_store)],
@@ -225,7 +225,7 @@ def get_principal(
     try:
         claims = verify_token(_bearer_token(authorization), secret, clock())
         # Only now touch the database (spec C1).
-        session_version = users.get_session_version(claims.sub)
+        session_version = await users.get_session_version(claims.sub)
         if session_version is None:
             raise Unauthorized("user does not exist")
         if session_version != claims.sv:

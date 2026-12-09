@@ -15,8 +15,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from finance_backend.app import create_app
-from finance_backend.auth import get_clock, get_token_secret, get_user_store
+from finance_backend.auth import get_clock, get_token_secret
 
 from conftest import (
     ME,
@@ -28,6 +27,7 @@ from conftest import (
     bearer,
     make_token,
     sign,
+    token_test_app,
     valid_claims,
     without,
 )
@@ -117,10 +117,9 @@ def test_cross_language_fixture_is_accepted(users: FakeUserStore) -> None:
     claims = fixture["claims"]
     users.session_versions[claims["sub"]] = claims["sv"]
 
-    app = create_app()
+    app = token_test_app(users)
     app.dependency_overrides[get_token_secret] = lambda: fixture["secret"]
     app.dependency_overrides[get_clock] = lambda: (lambda: fixture["now"])
-    app.dependency_overrides[get_user_store] = lambda: users
 
     response = TestClient(app).get(ME, headers=bearer(fixture["token"]))
     assert response.status_code == 200

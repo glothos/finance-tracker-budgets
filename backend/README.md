@@ -21,11 +21,42 @@ See [docs/budgets-api-spec.md](../docs/budgets-api-spec.md) and ADRs
    uv run python -m finance_backend.migrate
    ```
 
-4. Run the API, from `backend/`:
+4. Run the API, from `backend/`. It listens on `127.0.0.1:3001` (`PORT`;
+   the Node app uses 3000):
 
    ```sh
-   uv run uvicorn finance_backend.app:app
+   uv run python -m finance_backend
    ```
+
+   CORS allows the origins in `CORS_ORIGINS` (comma-separated, default
+   `http://localhost:3000`), never with credentials: the token is sent in
+   the `Authorization` header.
+
+## Tests
+
+```sh
+uv run pytest
+```
+
+The budgets endpoint tests need the local Postgres. Each run creates a
+throwaway database `budgets_test_<random>` on the server of
+`TEST_DATABASE_URL` (or, if unset, `DATABASE_URL`), applies the Drizzle SQL
+files from `drizzle/` and then the Python migrations, and drops it at the
+end. The dev database itself is never queried. The role needs `CREATEDB`.
+Token and settings tests need no database.
+
+## Layout
+
+| Module | What |
+|---|---|
+| `app.py` | App factory, lifespan (settings, pool), CORS. |
+| `budgets.py` | Endpoints: `GET/POST /budgets`, `GET/DELETE /budgets/{id}`. |
+| `budgets_repo.py` | Raw SQL. Every query is scoped to the token's user. |
+| `models.py` | Pydantic request, row and response models. |
+| `db.py` | `AsyncConnectionPool` (dict rows, `TimeZone=UTC`). |
+| `periods.py` | The current month from the injected clock (UTC). |
+| `errors.py` | RFC 9457 problem documents with `error`/`code`. |
+| `auth.py` | Token verification (`get_principal`). |
 
 Settings (`finance_backend/settings.py`) come from the process environment,
 then `backend/.env` (absolute path, so the working directory does not

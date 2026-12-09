@@ -26,7 +26,7 @@ SECRET = "s" * 32
 
 @pytest.fixture(autouse=True)
 def no_process_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("DATABASE_URL", "BUDGETS_TOKEN_SECRET"):
+    for name in ("DATABASE_URL", "BUDGETS_TOKEN_SECRET", "CORS_ORIGINS", "PORT"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -137,6 +137,56 @@ def test_migrations_need_only_the_database_url(tmp_path: Path) -> None:
     assert DatabaseSettings(_env_file=env_file).database_url == URL
     with pytest.raises(ValidationError):
         DatabaseSettings(_env_file=tmp_path / "missing.env")
+
+
+# --------------------------------------------------------------------------
+# CORS and port
+
+
+def test_cors_origins_default_to_the_local_app(tmp_path: Path) -> None:
+    env_file = write_env(tmp_path, DATABASE_URL=URL, BUDGETS_TOKEN_SECRET=SECRET)
+    assert Settings(_env_file=env_file).cors_origins == ["http://localhost:3000"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("https://app.example", ["https://app.example"]),
+        (
+            "https://app.example, http://localhost:3000",
+            ["https://app.example", "http://localhost:3000"],
+        ),
+        ('["https://a.example","https://b.example"]', ["https://a.example", "https://b.example"]),
+        ("", []),
+    ],
+)
+def test_cors_origins_are_a_comma_separated_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: str, expected: list[str]
+) -> None:
+    env_file = write_env(tmp_path, DATABASE_URL=URL, BUDGETS_TOKEN_SECRET=SECRET)
+    monkeypatch.setenv("CORS_ORIGINS", raw)
+    assert Settings(_env_file=env_file).cors_origins == expected
+
+
+@pytest.mark.parametrize(
+    "origin", ["*", "localhost:3000", "http://localhost:3000/", "http://x/path", "ftp://x"]
+)
+def test_invalid_cors_origin_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin: str
+) -> None:
+    """An origin is scheme://host[:port]: no wildcard (the API sends no
+    credentials, but `*` would open it to every site), no path."""
+    env_file = write_env(tmp_path, DATABASE_URL=URL, BUDGETS_TOKEN_SECRET=SECRET)
+    monkeypatch.setenv("CORS_ORIGINS", origin)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=env_file)
+
+
+def test_port_defaults_to_3001(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env_file = write_env(tmp_path, DATABASE_URL=URL, BUDGETS_TOKEN_SECRET=SECRET)
+    assert Settings(_env_file=env_file).port == 3001
+    monkeypatch.setenv("PORT", "4001")
+    assert Settings(_env_file=env_file).port == 4001
 
 
 # --------------------------------------------------------------------------
