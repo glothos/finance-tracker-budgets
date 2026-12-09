@@ -380,7 +380,7 @@ delete can orphan several budgets.
   `NULL` and a retry may send it. Concurrent retries are kept apart by a row
   lock ([G3](#g3) option a). A crash after Resend accepted the message and
   before `sent_at` is written is covered by Resend's idempotency key
-  ([Q27](#q27), proposed).
+  ([Q27](#q27)).
 - If a budget is removed and re-created in the same month, its alert history
   is gone and it can alert again.
 - Changing a budget's limit or category (E3) never deletes, rewrites or
@@ -455,13 +455,14 @@ existing Postgres.
   Rows from past periods are never retried.
 - **Sender:** the worker sends the email itself through **Resend**
   (`POST https://api.resend.com/emails`, the same API the Node app uses in
-  `src/server/email.ts`) ([Q21](#q21), decided). The From address comes from
-  an environment variable (proposed names `RESEND_API_KEY` and
-  `ALERT_EMAIL_FROM`, [contracts/shared-config.md](contracts/shared-config.md)).
+  `src/server/email.ts`) ([Q21](#q21), decided), implemented in
+  `finance_backend/email_sender.py`. Settings ([Q29](#q29), decided):
+  `ALERT_EMAIL_PROVIDER` (`console` default, or `resend`), `RESEND_API_KEY`
+  and `ALERT_EMAIL_FROM` ([contracts/shared-config.md](contracts/shared-config.md)).
   Each send carries `Idempotency-Key: budget-alert/<budget_id>/<period>`, the
-  claim key (**proposed**, [Q27](#q27)). Development and tests use a
-  non-sending mode (console / fake sender); a real send requires both
-  variables. English only ([Q14](#q14)).
+  claim key ([Q27](#q27), decided). Development and tests use the console
+  mode, which never sends; `resend` mode refuses to start without the key and
+  the From address. English only ([Q14](#q14)).
 - **Failure handling:** a send failure leaves `sent_at` NULL and does not
   fail the run; a database error fails the run (watermark not advanced) and
   Procrastinate logs it. The API keeps serving if the worker is down; only
@@ -900,7 +901,7 @@ a fixed injected clock, and tokens minted by a test helper. "User A" and
 - GIVEN two worker runs started at the same time
 - THEN exactly one email is sent per over-budget budget.
 
-**R39 — Resend sender.**
+**R39 — Resend sender.** *(Implemented: `backend/tests/test_email_sender.py`.)*
 `test_resend_sender_uses_from_env_and_never_sends_in_test_mode`
 - WHEN an alert is sent in Resend mode
 - THEN the request has the From address from `ALERT_EMAIL_FROM` and the
@@ -1016,6 +1017,6 @@ default this spec is written against.
 | ID | Question | Default in this spec |
 |---|---|---|
 | <a id="q26"></a>Q26 | **Watermark blind spots.** The watermark sees new transactions (`transactions.created_at`) and budget changes (`budgets.created_at`/`updated_at`). It does not see: an edited transaction (amount, date or category changed), a category moved under a budgeted parent, a transaction with `created_at` NULL, or a user who verifies their email mid-month (R32). Those can put a budget over without any email. | **Decided:** accept for v1. Only the first run of each month evaluates every budget (R37). These cases send no email for that month; a known gap against TASK.md. Revisit with an hourly sweep or Drizzle `updated_at` columns if it matters. |
-| <a id="q27"></a>Q27 | **Duplicate on crash.** A crash after Resend accepted the message and before `sent_at` is written makes the retry send a second email. | **Proposed:** send the claim key as Resend's `Idempotency-Key` (`budget-alert/<budget_id>/<period>`), so Resend drops the duplicate. Resend keeps a key only for a limited time (check the current window in Resend's docs); a retry after that can still send twice: accept (rare). Log the claim key with each send. |
-| Q29 | **Env variable names.** | **Proposed:** `RESEND_API_KEY` (same name as Node's; same or a separate Resend key), `ALERT_EMAIL_FROM` (Python only), plus a mode switch (`ALERT_EMAIL_PROVIDER=resend\|console`, default `console`). Should the From address be the same as Node's `EMAIL_FROM`? |
+| <a id="q27"></a>Q27 | **Duplicate on crash.** A crash after Resend accepted the message and before `sent_at` is written makes the retry send a second email. | **Decided:** send the claim key as Resend's `Idempotency-Key` (`budget-alert/<budget_id>/<period>`), so Resend drops the duplicate. Resend keeps a key only for a limited time (check the current window in Resend's docs); a retry after that can still send twice: accept (rare). Log the claim key with each send. |
+| <a id="q29"></a>Q29 | **Env variable names.** | **Decided:** `RESEND_API_KEY` (same name as Node's; same or a separate Resend key), `ALERT_EMAIL_FROM` (Python only), and a mode switch `ALERT_EMAIL_PROVIDER=console\|resend` (default `console`). `ALERT_EMAIL_FROM` is its own variable with no fallback to Node's `EMAIL_FROM`; set it to the same address as `EMAIL_FROM` in deployment. |
 | Q30 | **Worker in development and CI.** Who starts the worker locally, and does Playwright start it? | Undecided. Blocks the E2E email test (with Q24). |

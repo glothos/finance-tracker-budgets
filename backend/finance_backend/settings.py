@@ -16,9 +16,9 @@ import json
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BACKEND_ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
@@ -30,6 +30,10 @@ DEFAULT_PORT = 3001
 
 # scheme://host[:port], nothing else: no wildcard, path or trailing slash.
 _ORIGIN = re.compile(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?")
+
+# A From address in either form Resend accepts: "a@b.c" or "Name <a@b.c>".
+_ADDRESS = r"[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+"
+_FROM_ADDRESS = re.compile(rf"{_ADDRESS}|[^<>]*[^\s<>][^<>]*\s<{_ADDRESS}>")
 
 
 class DatabaseSettings(BaseSettings):
@@ -89,6 +93,55 @@ class Settings(DatabaseSettings):
                     f"{origin!r} is not an origin (scheme://host[:port], no '*' or path)"
                 )
         return origins
+
+
+class EmailSettings(BaseSettings):
+    """What the alert worker needs to send the over-budget email
+    (docs/contracts/email.md, spec Q29). The API does not read these.
+
+    `console` (default) never sends; `resend` requires the key and the From
+    address, so a misconfigured worker fails at startup, not on the first
+    alert of the month. Node's `EMAIL_FROM` is never read.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_ENV_FILE,
+        env_file_encoding="utf-8",
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    alert_email_provider: Literal["console", "resend"] = "console"
+    resend_api_key: SecretStr | None = None
+    alert_email_from: str | None = None
+
+    @field_validator("resend_api_key", "alert_email_from", mode="before")
+    @classmethod
+    def _empty_is_unset(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("alert_email_from")
+    @classmethod
+    def _valid_from(cls, value: str | None) -> str | None:
+        if value is not None and not _FROM_ADDRESS.fullmatch(value.strip()):
+            raise ValueError('must be "name@domain" or "Name <name@domain>"')
+        return value.strip() if value is not None else None
+
+    @model_validator(mode="after")
+    def _resend_needs_key_and_from(self) -> EmailSettings:
+        if self.alert_email_provider == "resend":
+            missing = [
+                name
+                for name in ("resend_api_key", "alert_email_from")
+                if getattr(self, name) is None
+            ]
+            if missing:
+                raise ValueError(
+                    f"ALERT_EMAIL_PROVIDER=resend requires {', '.join(missing)}"
+                )
+        return self
 
 
 @lru_cache
