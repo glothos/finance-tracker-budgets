@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { DEV_SESSION_SECRET, validateEnv } from "#/server/env";
+import {
+  DEV_BUDGETS_TOKEN_SECRET,
+  DEV_SESSION_SECRET,
+  validateEnv,
+} from "#/server/env";
 
 const STRONG_SECRET = "a".repeat(48);
+const STRONG_BUDGETS_SECRET = "b".repeat(48);
 
 describe("env validation", () => {
   it("production fails closed without a real SESSION_SECRET", () => {
@@ -27,10 +32,76 @@ describe("env validation", () => {
     const env = validateEnv({
       NODE_ENV: "production",
       SESSION_SECRET: STRONG_SECRET,
+      BUDGETS_TOKEN_SECRET: STRONG_BUDGETS_SECRET,
       ...PROD_EMAIL_ENV,
     });
     expect(env.isProduction).toBe(true);
     expect(env.sessionSecret).toBe(STRONG_SECRET);
+    expect(env.budgetsTokenSecret).toBe(STRONG_BUDGETS_SECRET);
+  });
+
+  // docs/contracts/ts-to-python-token.md, docs/contracts/shared-config.md
+  it("production fails closed without a strong BUDGETS_TOKEN_SECRET", () => {
+    const base = {
+      NODE_ENV: "production",
+      SESSION_SECRET: STRONG_SECRET,
+      ...PROD_EMAIL_ENV,
+    };
+    expect(() => validateEnv(base)).toThrow(/BUDGETS_TOKEN_SECRET must be set/);
+    expect(() => validateEnv({ ...base, BUDGETS_TOKEN_SECRET: "" })).toThrow(
+      /BUDGETS_TOKEN_SECRET must be set/,
+    );
+    expect(() =>
+      validateEnv({ ...base, BUDGETS_TOKEN_SECRET: "x".repeat(31) }),
+    ).toThrow(/BUDGETS_TOKEN_SECRET must be at least 32 characters/);
+    expect(() =>
+      validateEnv({ ...base, BUDGETS_TOKEN_SECRET: DEV_BUDGETS_TOKEN_SECRET }),
+    ).toThrow(/BUDGETS_TOKEN_SECRET must not be the dev fallback/);
+    // Must differ from SESSION_SECRET: the token is browser-readable and a
+    // shared key would let the Python side forge session cookies.
+    expect(() =>
+      validateEnv({ ...base, BUDGETS_TOKEN_SECRET: STRONG_SECRET }),
+    ).toThrow(/BUDGETS_TOKEN_SECRET must differ from SESSION_SECRET/);
+    // Exactly 32 is enough.
+    expect(
+      validateEnv({ ...base, BUDGETS_TOKEN_SECRET: "y".repeat(32) })
+        .budgetsTokenSecret,
+    ).toBe("y".repeat(32));
+  });
+
+  it("development falls back to the documented dev budgets token secret", () => {
+    expect(DEV_BUDGETS_TOKEN_SECRET.length).toBeGreaterThanOrEqual(32);
+    expect(DEV_BUDGETS_TOKEN_SECRET).not.toBe(DEV_SESSION_SECRET);
+    expect(validateEnv({}).budgetsTokenSecret).toBe(DEV_BUDGETS_TOKEN_SECRET);
+    expect(validateEnv({ TEST_MODE: "1" }).budgetsTokenSecret).toBe(
+      DEV_BUDGETS_TOKEN_SECRET,
+    );
+    expect(
+      validateEnv({ BUDGETS_TOKEN_SECRET: STRONG_BUDGETS_SECRET }).budgetsTokenSecret,
+    ).toBe(STRONG_BUDGETS_SECRET);
+    // An explicitly set weak or reused secret is rejected in every mode.
+    expect(() => validateEnv({ BUDGETS_TOKEN_SECRET: "short" })).toThrow(
+      /BUDGETS_TOKEN_SECRET must be at least 32 characters/,
+    );
+    expect(() =>
+      validateEnv({
+        SESSION_SECRET: STRONG_SECRET,
+        BUDGETS_TOKEN_SECRET: STRONG_SECRET,
+      }),
+    ).toThrow(/BUDGETS_TOKEN_SECRET must differ from SESSION_SECRET/);
+  });
+
+  it("validates the free-plan budget limit", () => {
+    expect(validateEnv({}).billing.freeMaxBudgets).toBe(3);
+    expect(
+      validateEnv({ BILLING_FREE_MAX_BUDGETS: "5" }).billing.freeMaxBudgets,
+    ).toBe(5);
+    for (const bad of ["0", "-1", "1.5", "abc", "3 budgets"]) {
+      expect(
+        () => validateEnv({ BILLING_FREE_MAX_BUDGETS: bad }),
+        bad,
+      ).toThrow(/BILLING_FREE_MAX_BUDGETS must be a positive integer/);
+    }
   });
 
   it("production fails closed without email configuration", () => {

@@ -12,9 +12,15 @@ import { z } from "zod";
 export const DEV_SESSION_SECRET =
   "dev-session-secret-change-in-production-min-32-chars";
 
+/** Development/TEST_MODE fallback for BUDGETS_TOKEN_SECRET. The Python
+ * Budgets API must fall back to the same value (docs/contracts/shared-config.md). */
+export const DEV_BUDGETS_TOKEN_SECRET =
+  "dev-budgets-token-secret-change-in-production-min-32";
+
 const envSchema = z.object({
   NODE_ENV: z.string().optional(),
   SESSION_SECRET: z.string().optional(),
+  BUDGETS_TOKEN_SECRET: z.string().optional(),
   AI_PROVIDER: z.string().optional(),
   AI_API_KEY: z.string().optional(),
   AI_BASE_URL: z.string().optional(),
@@ -27,6 +33,7 @@ const envSchema = z.object({
   STRIPE_PRICE_PRO: z.string().optional(),
   BILLING_PRO_SCANS_PER_MONTH: z.string().optional(),
   BILLING_FREE_MAX_ACCOUNTS: z.string().optional(),
+  BILLING_FREE_MAX_BUDGETS: z.string().optional(),
   TEST_MODE: z.string().optional(),
   CAPTCHA_ENABLED: z.string().optional(),
   EMAIL_PROVIDER: z.string().optional(),
@@ -48,6 +55,9 @@ export interface ValidatedEnv {
   /** CAPTCHA hook flag for registration — ships disabled. */
   captchaEnabled: boolean;
   sessionSecret: string;
+  /** HS256 key for the Budgets API token (docs/contracts/ts-to-python-token.md).
+   * Shared with the Python API; must differ from sessionSecret. */
+  budgetsTokenSecret: string;
   email: {
     /** "console" logs emails to stdout (dev); "test" captures them in memory
      * for E2E assertions; "resend" sends via the Resend API. */
@@ -90,6 +100,9 @@ export interface ValidatedEnv {
     proScansPerMonth: number;
     /** Accounts a free-plan user may have; Pro is unlimited. */
     freeMaxAccounts: number;
+    /** Budgets a free-plan user may have; Pro is unlimited. Sent to the
+     * Budgets API as the token's maxBudgets claim. */
+    freeMaxBudgets: number;
   };
 }
 
@@ -157,6 +170,31 @@ export function validateEnv(raw: Record<string, string | undefined>): ValidatedE
     }
   }
 
+  // Budgets API token key: same fail-closed policy as SESSION_SECRET, and
+  // never the same key (the token is browser-readable and the Python side
+  // holds this key; it must not be able to forge session cookies).
+  let budgetsTokenSecret = parsed.BUDGETS_TOKEN_SECRET;
+  if (isProduction) {
+    if (!budgetsTokenSecret) {
+      throw new Error(
+        "BUDGETS_TOKEN_SECRET must be set in production (>= 32 characters). Refusing to boot.",
+      );
+    }
+    if (budgetsTokenSecret === DEV_BUDGETS_TOKEN_SECRET) {
+      throw new Error(
+        "BUDGETS_TOKEN_SECRET must not be the dev fallback in production. Refusing to boot.",
+      );
+    }
+  } else {
+    budgetsTokenSecret = budgetsTokenSecret || DEV_BUDGETS_TOKEN_SECRET;
+  }
+  if (budgetsTokenSecret.length < 32) {
+    throw new Error("BUDGETS_TOKEN_SECRET must be at least 32 characters.");
+  }
+  if (budgetsTokenSecret === sessionSecret) {
+    throw new Error("BUDGETS_TOKEN_SECRET must differ from SESSION_SECRET.");
+  }
+
   // AI provider: explicit AI_PROVIDER wins; otherwise an API key implies the
   // hosted backend and a bare base URL implies self-hosted llama.cpp.
   let aiProvider: "openrouter" | "llamacpp";
@@ -213,6 +251,12 @@ export function validateEnv(raw: Record<string, string | undefined>): ValidatedE
   if (!Number.isInteger(freeMaxAccounts) || freeMaxAccounts < 1) {
     throw new Error("BILLING_FREE_MAX_ACCOUNTS must be a positive integer.");
   }
+  const freeMaxBudgets = parsed.BILLING_FREE_MAX_BUDGETS
+    ? Number(parsed.BILLING_FREE_MAX_BUDGETS)
+    : 3;
+  if (!Number.isInteger(freeMaxBudgets) || freeMaxBudgets < 1) {
+    throw new Error("BILLING_FREE_MAX_BUDGETS must be a positive integer.");
+  }
 
   const logLevel = parsed.LOG_LEVEL || "info";
   if (!LOG_LEVELS.includes(logLevel as LogLevel)) {
@@ -226,6 +270,7 @@ export function validateEnv(raw: Record<string, string | undefined>): ValidatedE
     isTestMode,
     captchaEnabled: parsed.CAPTCHA_ENABLED === "1",
     sessionSecret,
+    budgetsTokenSecret,
     email: {
       provider: emailProvider,
       resendApiKey: parsed.RESEND_API_KEY,
@@ -252,6 +297,7 @@ export function validateEnv(raw: Record<string, string | undefined>): ValidatedE
       stripePricePro: parsed.STRIPE_PRICE_PRO,
       proScansPerMonth,
       freeMaxAccounts,
+      freeMaxBudgets,
     },
   };
 }
