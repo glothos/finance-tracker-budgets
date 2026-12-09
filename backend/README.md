@@ -50,7 +50,7 @@ Token and settings tests need no database.
 | Module | What |
 |---|---|
 | `app.py` | App factory, lifespan (settings, pool), CORS. |
-| `budgets.py` | Endpoints: `GET/POST /budgets`, `GET/DELETE /budgets/{id}`. |
+| `budgets.py` | Endpoints: `GET/POST /budgets`, `GET/PATCH/DELETE /budgets/{id}`. |
 | `budgets_repo.py` | Raw SQL. Every query is scoped to the token's user. |
 | `models.py` | Pydantic request, row and response models. |
 | `db.py` | `AsyncConnectionPool` (dict rows, `TimeZone=UTC`). |

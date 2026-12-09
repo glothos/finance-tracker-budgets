@@ -23,7 +23,7 @@ from finance_backend.errors import (
     budget_not_found,
     category_not_found,
 )
-from finance_backend.models import Budget, BudgetCreate, BudgetList
+from finance_backend.models import Budget, BudgetCreate, BudgetList, BudgetUpdate
 from finance_backend.periods import Month
 
 log = logging.getLogger(__name__)
@@ -93,6 +93,45 @@ async def read_budget(
         row = await repo.get_budget(conn, principal.user_id, budget_id, Month.containing(clock()))
     if row is None:
         raise budget_not_found()
+    return Budget.from_row(row)
+
+
+@router.patch("/budgets/{budget_id}", response_model=Budget)
+async def update_budget(
+    budget_id: str,
+    body: BudgetUpdate,
+    principal: CurrentPrincipal,
+    pool: DbPool,
+    clock: Clock,
+) -> Budget:
+    """Change the limit and/or reassign the category. Never limited by the
+    plan (spec C16) and never touches alerts (C35). Returns the same body as
+    GET /budgets/{id}, recomputed."""
+    user_id = principal.user_id
+    month = Month.containing(clock())
+    try:
+        async with pool.connection() as conn:
+            if not await repo.budget_exists(conn, user_id, budget_id):
+                raise budget_not_found()
+            if body.category_id is not None and not await repo.category_belongs_to(
+                conn, user_id, body.category_id
+            ):
+                raise category_not_found()
+            await repo.update_budget(
+                conn,
+                user_id,
+                budget_id,
+                category_id=body.category_id,
+                limit_minor=body.limit_minor,
+            )
+            row = await repo.get_budget(conn, user_id, budget_id, month)
+    except pg_errors.UniqueViolation:
+        raise budget_exists() from None
+    except pg_errors.ForeignKeyViolation:
+        # The target category was deleted after the ownership check.
+        raise category_not_found() from None
+    assert row is not None
+    log.info("budget updated id=%s user=%s", budget_id, user_id)
     return Budget.from_row(row)
 
 

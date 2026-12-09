@@ -14,19 +14,45 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # `budgets.limit_minor` is a Postgres `integer` with CHECK (limit_minor > 0).
 MAX_LIMIT_MINOR = 2_147_483_647
 
 LimitMinor = Annotated[int, Field(strict=True, ge=1, le=MAX_LIMIT_MINOR)]
+CategoryId = Annotated[str, Field(min_length=1)]
 
 
 class BudgetCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    category_id: Annotated[str, Field(min_length=1)]
+    category_id: CategoryId
     limit_minor: LimitMinor
+
+
+class BudgetUpdate(BaseModel):
+    """PATCH body: at least one field. A field may be omitted but never
+    null: `category_id: null` would orphan the budget, which only a category
+    delete may do (spec C17)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    category_id: CategoryId | None = None
+    limit_minor: LimitMinor | None = None
+
+    @field_validator("category_id", "limit_minor")
+    @classmethod
+    def _not_null(cls, value: object) -> object:
+        # Runs only for fields present in the body (defaults are not validated).
+        if value is None:
+            raise ValueError("must not be null")
+        return value
+
+    @model_validator(mode="after")
+    def _at_least_one(self) -> BudgetUpdate:
+        if not self.model_fields_set:
+            raise ValueError("at least one of category_id, limit_minor is required")
+        return self
 
 
 class BudgetRow(BaseModel):

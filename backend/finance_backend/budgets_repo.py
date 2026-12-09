@@ -113,6 +113,44 @@ async def insert_budget(
     )
 
 
+async def budget_exists(conn: Conn, user_id: str, budget_id: str) -> bool:
+    """Locks the row until the transaction ends, so a concurrent delete
+    cannot slip between this check and the update."""
+    cur = await conn.execute(
+        "SELECT 1 FROM budgets WHERE id = %s AND user_id = %s FOR UPDATE", (budget_id, user_id)
+    )
+    return await cur.fetchone() is not None
+
+
+async def update_budget(
+    conn: Conn,
+    user_id: str,
+    budget_id: str,
+    *,
+    category_id: str | None,
+    limit_minor: int | None,
+) -> None:
+    """None leaves a column as it is. Always sets updated_at (no trigger, G7).
+
+    Never touches budget_alerts: an alert already claimed this month stays,
+    so a new limit or category cannot cause a second email (spec C35)."""
+    await conn.execute(
+        """
+        UPDATE budgets
+        SET category_id = COALESCE(%(category_id)s, category_id),
+            limit_minor = COALESCE(%(limit_minor)s, limit_minor),
+            updated_at = now()
+        WHERE id = %(budget_id)s AND user_id = %(user_id)s
+        """,
+        {
+            "category_id": category_id,
+            "limit_minor": limit_minor,
+            "budget_id": budget_id,
+            "user_id": user_id,
+        },
+    )
+
+
 async def delete_budget(conn: Conn, user_id: str, budget_id: str) -> bool:
     """Alert rows go with it (ON DELETE CASCADE). False if no such budget."""
     cur = await conn.execute(

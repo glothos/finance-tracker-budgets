@@ -24,6 +24,7 @@ ENDPOINTS = [
     ("GET", BUDGETS, None),
     ("POST", BUDGETS, {"category_id": "c", "limit_minor": 100}),
     ("GET", f"{BUDGETS}/some-id", None),
+    ("PATCH", f"{BUDGETS}/some-id", {"limit_minor": 100}),
     ("DELETE", f"{BUDGETS}/some-id", None),
 ]
 
@@ -75,6 +76,7 @@ def test_unknown_path_and_method_are_problem_documents(api: TestClient, seed: Se
 
     assert_problem(api.get("/budgets-api/v1/nope", headers=auth(user)), 404, "not_found")
     assert_problem(api.put(BUDGETS, headers=auth(user)), 405, "method_not_allowed")
+    assert_problem(api.patch(BUDGETS, headers=auth(user)), 405, "method_not_allowed")
 
 
 def test_unhandled_exception_is_500_without_internals(
@@ -139,6 +141,7 @@ def test_cors_preflight_allows_the_configured_origin(api: TestClient) -> None:
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == APP_ORIGIN
     assert "POST" in response.headers["access-control-allow-methods"]
+    assert "PATCH" in response.headers["access-control-allow-methods"]
     allowed_headers = response.headers["access-control-allow-headers"].lower()
     assert "authorization" in allowed_headers and "content-type" in allowed_headers
     assert "access-control-allow-credentials" not in response.headers

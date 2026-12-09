@@ -16,11 +16,11 @@ Cross-boundary contracts are in [`contracts/`](contracts/README.md).
   proposal is the default the tests will be written against unless it is
   changed. Every proposal is also listed in [Open questions](#open-questions).
 
-**Implemented:** token verification, E1 (`GET /budgets`), E2
-(`POST /budgets`), E4 (`DELETE /budgets/{id}`) and E1b
-(`GET /budgets/{id}`), with spent amounts, the plan limit and problem
-documents. Not yet: E3 (`PATCH`), E5 (export), E6/E7 (health), E8 and the
-over-budget email.
+**Implemented:** token verification, E1 (`GET /budgets`), E1b
+(`GET /budgets/{id}`), E2 (`POST /budgets`), E3 (`PATCH /budgets/{id}`) and
+E4 (`DELETE /budgets/{id}`), with spent amounts, the plan limit and problem
+documents. Not yet: E5 (export), E6/E7 (health), E8 and the over-budget
+email.
 
 ## Contents
 
@@ -138,7 +138,7 @@ integer (`10.0`, `"10"` and `true` are rejected).
 | E1 | `GET` | `/budgets` | — | `200` `{ "period": "YYYY-MM-01", "max_budgets": 3 \| null, "budgets": [Budget] }`. Ordered by `created_at`, then `id`. Empty list is `200`, not an error. | `401 unauthorized` |
 | E1b | `GET` | `/budgets/{budget_id}` | — | `200` `Budget` | `401 unauthorized` · `404 budget_not_found` |
 | E2 | `POST` | `/budgets` | `{ "category_id": string, "limit_minor": integer }` (both required) | `201` `Budget`, `Location: /budgets-api/v1/budgets/{id}` | `401 unauthorized` · `403 budget_limit_reached` · `404 category_not_found` · `409 budget_exists` · `422 validation_error` |
-| E3 | `PATCH` | `/budgets/{budget_id}` | `{ "limit_minor"?: integer, "category_id"?: string }` — at least one. `category_id: null` is not allowed (a budget cannot be orphaned by the client). | `200` `Budget` | `401 unauthorized` · `404 budget_not_found` · `404 category_not_found` · `409 budget_exists` · `422 validation_error` |
+| E3 | `PATCH` | `/budgets/{budget_id}` | `{ "limit_minor"?: integer, "category_id"?: string }` — at least one. `category_id: null` and `limit_minor: null` are not allowed (a budget cannot be orphaned by the client). | `200` `Budget`: the same body as E1b, with `spent_minor`, `remaining_minor` and `over_budget` recomputed for the new limit or category. Alerts are untouched (C35). | `401 unauthorized` · `404 budget_not_found` · `404 category_not_found` · `409 budget_exists` · `422 validation_error` |
 | E4 | `DELETE` | `/budgets/{budget_id}` | — | `204`, no body. Alert history is removed with it (FK cascade). | `401 unauthorized` · `404 budget_not_found` |
 | E5 | `GET` | `/export` | — | `200` `{ "budgets": [ExportBudget], "budget_alerts": [ExportAlert] }` (stored columns only, see *Compliance*) | `401 unauthorized` |
 | E6 | `GET` | `/health` | — | `200` `{ "status": "ok" }`. No auth, no database. Same shape as Node's `/health`. | — |
@@ -152,7 +152,9 @@ Notes:
   `Entitlements.maxAccounts`). The number is computed in TypeScript
   (`entitlementsForPlan()`, ADR 0002 §7); the API only enforces it.
 - E3 covers both "change limit" and "reassign category" from the operations
-  list. Reassigning is allowed for any budget, not only orphans.
+  list. Reassigning is allowed for any budget, not only orphans. An unknown
+  budget id is `404 budget_not_found` even if the body's category is also
+  unknown (the resource in the URL is checked first).
 - A budget that belongs to another user is `404 budget_not_found`, never
   `403`: the response must not reveal that the id exists.
 - A category that belongs to another user is `404 category_not_found`,
@@ -319,6 +321,11 @@ delete can orphan several budgets.
   [G3](#g3).
 - If a budget is removed and re-created in the same month, its alert history
   is gone and it can alert again.
+- Changing a budget's limit or category (E3) never deletes, rewrites or
+  re-arms its `budget_alerts` rows (C35). If an alert was already claimed
+  this month, no second email follows, even if the budget drops below and
+  goes over again. If none was claimed yet, the over-budget check can still
+  claim the single one for this month. E3 itself claims nothing.
 - Orphans never alert.
 - Only the current period alerts. A backdated transaction that puts a past
   month over does not send an email (**proposed**, [Q6](#q6)).
@@ -393,6 +400,7 @@ client gets a specific error, and the database is the backstop.
 | C31 | Orphans never alert. | API | Not an error. No row, no email. |
 | C32 | No alert email without a verified address. | API (reads `users.email`, `users.email_verified_at`) | Not an error. No row, no email. |
 | C33 | Errors are problem details carrying `error` and `code`. | API (exception handlers) | Applies to every non-2xx response, including framework-generated ones. |
+| C35 | Changing a budget never resets its alerts: one email per budget per month still holds. | API (E3 never writes `budget_alerts`); DB primary key (C27) as backstop | Not an error. Existing alert rows, sent or not, are unchanged. |
 | C34 | The tables this API reads but does not own have the columns and types it relies on. | Contract test against the real schema ([contracts/python-to-ts-owned-tables.md](contracts/python-to-ts-owned-tables.md)) | A drift fails the contract test in development. At runtime it would be `500`. |
 
 ## Requirements and scenarios
@@ -525,6 +533,21 @@ a fixed injected clock, and tokens minted by a test helper. "User A" and
 - WHEN `PATCH /budgets/{id}` is sent `{ "category_id": null }`
 - THEN the response is `422 validation_error`
 - AND the budget keeps its category.
+
+**R15b (C35) — Changing a budget does not reset its alerts.**
+`test_changing_the_limit_never_resets_this_months_alert`,
+`test_reassigning_never_resets_this_months_alert`,
+`test_unsent_alert_is_left_for_the_retry`,
+`test_patch_creates_no_alert_when_none_was_triggered`
+- GIVEN a budget over its limit with this month's alert already claimed
+- WHEN its limit is raised, then lowered below spending again, or it is
+  reassigned
+- THEN the response is `200` with recomputed amounts
+- AND the alert row is unchanged (same snapshot, `created_at`, `sent_at`)
+- AND an unsent alert (`sent_at` NULL) is also unchanged, so the retry still
+  sends it once
+- AND a PATCH that puts a budget with no alert over its limit creates no
+  alert row.
 
 ### Plan limit
 
