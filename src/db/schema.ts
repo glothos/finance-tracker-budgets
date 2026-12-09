@@ -99,6 +99,15 @@ export const categories = pgTable("categories", {
     .notNull()
     .references(() => users.id),
   name: text("name").notNull(),
+  // TODO(improvement): parent_id has no foreign key (not even to
+  // categories.id), so the database accepts a parent that no longer exists,
+  // belongs to another user, or forms a cycle. Only app code
+  // (categories.functions.ts) prevents cycles on update. The Budgets API
+  // (backend/finance_backend/budgets_repo.py) defends against all three in its
+  // tree walk (spec G11). Fixing it here means a Drizzle migration: a
+  // self-referencing FK, ideally composite (user_id, parent_id) ->
+  // (user_id, id) to keep the tree within one user, after cleaning up existing
+  // bad rows. Cycles would still need app code or a trigger.
   parent_id: text("parent_id"),
   color: text("color").default("#6b7280"),
   sort_order: integer("sort_order").default(0),
