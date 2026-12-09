@@ -4,14 +4,26 @@ This repo is using `pnpm` for dependency control. Do not use `npm` for any comma
 
 ## Self-verification steps
 
-After every piece of work, make sure to do a round of self-verification and fixing to keep the codebase in a good shape. **Running `pnpm run check` is required** — it runs all available checks together (typecheck, lint, unit tests, and E2E tests).
+After every piece of work, do a round of self-verification and fixing to keep the codebase in good shape. Run only the checks for the side of the codebase you changed:
 
-Individual commands are still available if you need them:
+| Changed | Run |
+|---|---|
+| Only the Budgets API (`backend/`) | `cd backend && uv run pytest`. Do **not** run any TypeScript checks. |
+| Only the TypeScript app (everything outside `backend/`) | `pnpm run typecheck`, `pnpm run lint`, `pnpm run test`. Do **not** run the Python tests. |
+| Both sides, or anything shared between them (`docs/contracts/fixtures/`, the token claims or signing, env variables read by both, migrations that cross the boundary) | Both sets above. |
+| Only docs (no fixtures) | Nothing. |
+
+**E2E tests (`pnpm run test:e2e`) run only when the user asks for them.** This also means `pnpm run check`, which includes E2E, runs only on request. Writing E2E tests is still required (see "Writing E2E tests" below); running them is not.
+
+If you are unsure which tests a change needs, ask the user before running any. Do not guess or run everything.
+
+TypeScript commands:
 
 - For Typescript type-checks, use `pnpm run typecheck` which uses Typescript Native Preview.
 - For Linting, use `pnpm run lint`
 - For unit tests, run `pnpm run test`
-- For E2E tests, run `pnpm run test:e2e`
+- For E2E tests (only on request), run `pnpm run test:e2e`
+- Everything including E2E (only on request): `pnpm run check`
 
 ## Migrations and schema changes
 
