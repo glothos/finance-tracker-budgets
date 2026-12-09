@@ -13,6 +13,17 @@ Individual commands are still available if you need them:
 - For unit tests, run `pnpm run test`
 - For E2E tests, run `pnpm run test:e2e`
 
+## Migrations and schema changes
+
+Keep migrations and schema changes as isolated as possible. Every time you create a migration, check it for dependencies (foreign keys, references to tables or columns owned by another migration system, ordering requirements against other migrations, or code elsewhere that must change with it). If you notice any dependency, you MUST stop and notify the user, describe the dependency, and wait for the user to explicitly confirm that they acknowledge it before creating or applying the migration. Do not proceed on assumed consent.
+
+**Migration order (fixed):** migrations run in steps, and Drizzle migrations (`drizzle/`, owned by the TypeScript app) ALWAYS run first. The Python Budgets API's own SQL migrations (`backend/`) run afterwards. Every migration you create must be written with this order in mind:
+
+- Python migrations may depend on tables owned by Drizzle (e.g. `users`, `categories`), because those already exist when they run.
+- Drizzle migrations must NEVER depend on tables, columns or types created by Python migrations, because those do not exist yet when Drizzle runs.
+- Tables owned by one side are changed only by that side's migrations.
+- Any dependency across this boundary still requires the notify-and-confirm step above.
+
 ## Documentation reference
 
 ### Tanstack Start

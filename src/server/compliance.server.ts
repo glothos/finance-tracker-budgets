@@ -279,6 +279,18 @@ function imageExt(imagePath: string): string {
  * Storage and Stripe cleanup run after the DB transaction commits and are
  * best-effort with loud logging — a transient failure there must not leave
  * the DB half-deleted.
+ *
+ * Exception to "no cascade clauses": the Python Budgets API owns the
+ * `budgets` and `budget_alerts` tables (created by backend/ SQL migrations,
+ * not Drizzle). `budgets.user_id` is `ON DELETE CASCADE`, so the `users`
+ * delete below removes a user's budgets (and their alerts, which cascade
+ * from budgets) inside this same transaction. `budgets.category_id` is
+ * `ON DELETE SET NULL`, so the earlier `categories` delete just nulls it
+ * before that happens. They are deliberately NOT deleted explicitly here:
+ * Drizzle does not define them, and they do not exist in every database this
+ * code runs against. If a Python-owned table that holds user data is added,
+ * its user FK must cascade too, or this function will fail on the FK and the
+ * sweep will stall.
  */
 export async function hardDeleteUser(userId: string): Promise<void> {
   const log = getLogger();

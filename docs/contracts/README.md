@@ -1,0 +1,30 @@
+# Contracts
+
+One file per boundary between the TypeScript app, the Python Budgets API, the
+browser and the shared database. Each file lists the exact fields that cross
+the boundary, who owns it, what happens when it is violated, and the test
+that enforces it.
+
+| Boundary | File | State of the contract |
+|---|---|---|
+| TS → Python token | [ts-to-python-token.md](ts-to-python-token.md) | Proposed. ADR 0002 fixes the idea, not the fields. |
+| Browser → Python API | [browser-to-python-api.md](browser-to-python-api.md) | Proposed. Blocked by the current CSP until the origin question is settled. |
+| Python → TS-owned tables | [python-to-ts-owned-tables.md](python-to-ts-owned-tables.md) | Decided (ADR 0002 §3). Column list derived from the spec. |
+| Migration order | [migration-order.md](migration-order.md) | Decided (CLAUDE.md, ADR 0002 §5). Partly enforced in code today. |
+| Shared config | [shared-config.md](shared-config.md) | Mixed: `DATABASE_URL` exists; the rest is proposed. |
+| Email | [email.md](email.md) | Open: sender not chosen. |
+
+## Reading the "Test" columns
+
+Almost none of these tests exist yet. `backend/` has no test suite, and the
+Node tests run against in-memory PGlite, which does not have the Python-owned
+tables. Each test is marked:
+
+- **exists** — in the repository today, at the path given.
+- **planned** — to be written; the path and name are the intended ones.
+- **blocked** — cannot be written until an open question is answered (named
+  next to it).
+
+Related: [Budgets API spec](../budgets-api-spec.md),
+[ADR 0001](../adr-0001-budgets-python-api-and-real-postgres.md),
+[ADR 0002](../adr-0002-budgets-api-design.md).
