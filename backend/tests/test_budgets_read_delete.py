@@ -121,7 +121,8 @@ def test_multiple_orphans_coexist(api: TestClient, seed: Seed) -> None:
 
 def test_category_delete_orphans_budget(api: TestClient, seed: Seed) -> None:
     """R19: the budget survives as an orphan with zeroed spending, and can
-    still be read and removed (change/reassign need PATCH, not implemented)."""
+    still be read and removed (changing and reassigning an orphan:
+    test_budgets_update.py)."""
     user = seed.user()
     category = seed.category(user)
     seed.transaction(user, category, -50_000, date(2027, 1, 10))

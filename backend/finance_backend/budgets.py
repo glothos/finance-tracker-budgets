@@ -1,4 +1,4 @@
-"""Budget endpoints (spec E1, E2, E4, plus GET by id).
+"""Budget endpoints (spec E1, E1b, E2, E3, E4).
 
 Every handler takes the user from the verified token (`get_principal`) and
 passes it to every query. The month is the current UTC month from the
