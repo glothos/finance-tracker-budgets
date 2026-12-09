@@ -7,7 +7,7 @@ that server's maintenance database; every test query goes to the new one.
 
 Migrations are applied in the fixed order (CLAUDE.md): the Drizzle SQL files
 from `drizzle/` first, read in journal order and only read, then the Python
-migrations through the real runner.
+migrations through the real runner, then the Procrastinate schema.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
 
-from finance_backend import migrate
+from finance_backend import migrate, queue_schema
 from finance_backend.settings import DatabaseSettings
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -68,6 +68,7 @@ def create_test_database() -> str:
     url = with_dbname(server, name)
     apply_drizzle(url)
     migrate.run(url)
+    queue_schema.run(url)
     return url
 
 
