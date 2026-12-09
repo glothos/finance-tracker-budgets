@@ -79,27 +79,48 @@ short-lived signed token for the current user, and the Python API verifies it
 and takes the user id from it.
 
 This keeps the sealed cookie format and the existing session code on the
-Node side only. Token details are not fixed here and need their own
-decision (see open questions).
+Node side only.
 
-### 7. Plan resolution stays in TypeScript; Python enforces the budget limit
+Token details (full contract in
+[ts-to-python-token.md](contracts/ts-to-python-token.md)):
 
-Deciding **who is on which plan** stays in `src/server/billing.server.ts` and
-is **never reimplemented in Python**.
+- **Format:** JWT (JWS compact), `HS256` only; `none` and every other
+  algorithm are rejected.
+- **Claims:** exactly `iss` (`finance-tracker-web`), `aud` (`budgets-api`),
+  `sub` (`users.id`), `maxBudgets` (decision 7), `sv`
+  (`users.session_version` at issue time), `iat`, `exp`. Nothing else; the
+  token is readable by the browser.
+- **Lifetime:** 300 seconds, with 30 seconds of clock skew. Python rejects a
+  token whose `exp - iat` exceeds 300.
+- **Key:** a shared secret, `BUDGETS_TOKEN_SECRET`, at least 32 characters,
+  distinct from `SESSION_SECRET`. Both processes refuse to start in
+  production without it.
+- **Transport:** `Authorization: Bearer <token>`; never a cookie, never a URL.
+  The browser gets it from a server function; Node mints one itself for the
+  GDPR export call.
+- **Session revocation is checked.** On every request Python compares `sv`
+  with the current `users.session_version` of `sub` and returns `401` on a
+  mismatch. It reads that row anyway to confirm the user exists, so the check
+  costs no extra query.
 
-- When the Node side issues the token (decision 6), it includes the user's
-  resolved plan (`free` or `pro`). The Python API does not read
-  `subscriptions` or interpret Stripe statuses.
-- The Python API **enforces** the limit: for a `free` user it counts the
-  user's existing budgets and rejects creating one beyond the limit; for a
-  `pro` user it applies no limit.
-- **Initial source of the number:** the free-plan budget limit (3) is
-  configured through an environment variable of the **Python API**, the same
-  way `freeMaxAccounts` is set through `BILLING_FREE_MAX_ACCOUNTS` on the
-  TypeScript side. The variable name is to be chosen.
-- **Later:** the limit may move into a database table that both sides read, so
-  there is one source of truth for the number. That is a future change and is
-  not part of the initial implementation.
+### 7. Entitlements stay in TypeScript; Python enforces only a number
+
+Deciding **who is on which plan, and what each plan allows,** stays in
+`src/server/billing.server.ts` and is **never reimplemented in Python**. The
+Budgets API does not know plan names or plan details.
+
+- `Entitlements` gains `maxBudgets: number | null` (`null` = unlimited), set
+  per plan in `entitlementsForPlan()` like `maxAccounts`. The free-plan
+  number (3) is configured on the **Node** side through an environment
+  variable next to `BILLING_FREE_MAX_ACCOUNTS`.
+- When Node issues the token (decision 6), it puts
+  `getEntitlements().maxBudgets` in the `maxBudgets` claim. The Python API
+  does not read `subscriptions`, interpret Stripe statuses or see a plan
+  name.
+- The Python API **enforces** the number: if `maxBudgets` is an integer, it
+  counts the user's existing budgets and rejects creating one beyond it; if
+  it is `null`, it applies no limit. A missing or malformed claim is a `401`,
+  never "unlimited".
 
 ## Requirements recorded for later
 
@@ -107,8 +128,8 @@ is **never reimplemented in Python**.
   endpoint that returns a user's budgets (and alert history) for the GDPR
   data export. Node's `collectUserExport` (`src/server/compliance.server.ts`)
   calls it and includes the result in the export zip. Node must not read the
-  Python-owned tables directly. Auth for this call is covered by the token
-  open question.
+  Python-owned tables directly. Node authenticates this call with a token it
+  mints for the exporting user (decision 6).
 - **Deletion needs no Python endpoint.** `budgets.user_id` and
   `budget_alerts.budget_id` are `ON DELETE CASCADE`, so `hardDeleteUser`
   removes them implicitly (see the comment on that function). A test must
@@ -122,11 +143,10 @@ is **never reimplemented in Python**.
 
 ## Consequences
 
-- **Revocation is delayed.** The Node side revokes sessions immediately via
-  `users.session_version`. With a signed token the Python API will honor a
-  revoked session until its token expires, unless it also checks the user
-  row. The token lifetime therefore bounds how long a revoked session stays
-  valid for budget requests.
+- **Revocation is immediate.** Because Python checks `sv` against
+  `users.session_version` on every request (decision 6), revoking sessions on
+  the Node side also stops budget requests at once. Python therefore depends
+  on `users.session_version` as a shared column.
 - **New secret to manage.** The token needs a signing key shared between the
   Node app and the Python API.
 - **Two migration systems.** Drizzle migrations and the backend's own SQL
@@ -138,18 +158,16 @@ is **never reimplemented in Python**.
   (`src/server/compliance.server.ts`) but must cover a table that only the
   Python side defines. The deletion code will need to know about the
   `budgets` table, which Drizzle does not define.
-- **Plan resolution stays in one place (TypeScript), but plan changes are
-  delayed.** Because the token carries the plan (decision 7), an upgrade, or a
+- **Entitlements live in one place (TypeScript), but changes are delayed.**
+  Because the token carries the resolved limit (decision 7), an upgrade, or a
   downgrade after a cancelled subscription, reaches the Python API only when
-  a new token is issued. The token lifetime therefore also bounds how stale
-  the plan can be.
-- **The budget limit number lives only in the Python API.** The token says
-  which plan the user is on, and Python maps `free` to its env-configured
-  limit and `pro` to unlimited. That mapping is a small plan rule that exists
-  in Python, while the TypeScript `Entitlements` type has no budget field.
-  The two can drift if a plan tier is added, so a new tier must be handled
-  on both sides. Moving the number into a shared table (decision 7, "Later")
-  would reduce, but not remove, this.
+  a new token is issued. The 5-minute token lifetime bounds how stale the
+  limit can be.
+- **No plan rule exists in Python.** The budget limit is part of
+  `Entitlements` and is set in `entitlementsForPlan()`; Python only compares
+  a count with the number it is given. Adding a plan tier, or changing a
+  plan's limit, needs no Python change and cannot drift between the two
+  sides.
 - **Over-limit after a downgrade is unspecified.** The account limit keeps
   existing rows and only blocks creating new ones. Budgets are expected to
   behave the same way, but this is not decided yet.
@@ -158,9 +176,9 @@ is **never reimplemented in Python**.
 
 ## Open questions (not decided here)
 
-- Token format and lifecycle: who issues it, which endpoint, signing
-  algorithm and key distribution, lifetime, and how the browser sends it.
-- Name of the Python-side env variable for the free-plan budget limit.
+- Name of the Node-side env variable for the free-plan budget limit.
+- JWT implementation: a library (e.g. PyJWT and a Node equivalent) or
+  hand-written HS256 verification with the standard library.
 - How the budget-over-limit email is sent from Python: through the Node
   email provider, or a separate sender.
 - How the existing E2E suite exercises the Python API, given that it runs
