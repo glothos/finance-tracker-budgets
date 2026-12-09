@@ -378,9 +378,9 @@ delete can orphan several budgets.
   `period` is the first day of the month.
 - `sent_at` is set when the email is actually sent. If sending fails it stays
   `NULL` and a retry may send it. Concurrent retries are kept apart by a row
-  lock ([G3](#g3) option a). One duplicate window remains: a crash after
-  SendGrid accepted the message and before `sent_at` is written
-  ([Q27](#q27)).
+  lock ([G3](#g3) option a). A crash after Resend accepted the message and
+  before `sent_at` is written is covered by Resend's idempotency key
+  ([Q27](#q27), proposed).
 - If a budget is removed and re-created in the same month, its alert history
   is gone and it can alert again.
 - Changing a budget's limit or category (E3) never deletes, rewrites or
@@ -423,7 +423,8 @@ existing Postgres.
      period. A budget alerted this month is never re-evaluated.
   3. **Skip what cannot alert:** orphans (`category_id IS NULL`), users with
      no verified email (C32), users in the deletion grace period
-     (`deletion_requested_at IS NOT NULL`, **proposed**, [Q11](#q11)).
+     (`deletion_requested_at IS NOT NULL`, [Q11](#q11)); the same filter
+     applies to retries of unsent alerts.
   4. **Month range on transactions:** spending is summed only over
      `date >= period AND date < next period`, so
      `transactions_user_date_idx (user_id, date)` serves the scan and no
@@ -452,12 +453,15 @@ existing Postgres.
 - **Retries:** each run also picks current-period rows with `sent_at IS NULL`
   using `SELECT ... FOR UPDATE SKIP LOCKED` and retries them (G3 option a).
   Rows from past periods are never retried.
-- **Sender:** the worker sends the email itself through **SendGrid**
-  (v3 Mail Send API) ([Q21](#q21), decided). The From address comes from an
-  environment variable (proposed names `SENDGRID_API_KEY` and
+- **Sender:** the worker sends the email itself through **Resend**
+  (`POST https://api.resend.com/emails`, the same API the Node app uses in
+  `src/server/email.ts`) ([Q21](#q21), decided). The From address comes from
+  an environment variable (proposed names `RESEND_API_KEY` and
   `ALERT_EMAIL_FROM`, [contracts/shared-config.md](contracts/shared-config.md)).
-  Development and tests use a non-sending mode (console / fake sender); a
-  real send requires both variables. English only ([Q14](#q14)).
+  Each send carries `Idempotency-Key: budget-alert/<budget_id>/<period>`, the
+  claim key (**proposed**, [Q27](#q27)). Development and tests use a
+  non-sending mode (console / fake sender); a real send requires both
+  variables. English only ([Q14](#q14)).
 - **Failure handling:** a send failure leaves `sent_at` NULL and does not
   fail the run; a database error fails the run (watermark not advanced) and
   Procrastinate logs it. The API keeps serving if the worker is down; only
@@ -481,7 +485,7 @@ existing Postgres.
   cascade, so `hardDeleteUser` removes them implicitly after the grace period.
   A test must cover it. *(Decided.)*
 - Users in the deletion grace period can still sign in, so they can still use
-  the API. Whether they still get emails is open ([Q11](#q11)).
+  the API, but they get no over-budget emails ([Q11](#q11), decided).
 
 ## Constraints
 
@@ -896,12 +900,25 @@ a fixed injected clock, and tokens minted by a test helper. "User A" and
 - GIVEN two worker runs started at the same time
 - THEN exactly one email is sent per over-budget budget.
 
-**R39 — SendGrid sender.**
-`test_sendgrid_sender_uses_from_env_and_never_sends_in_test_mode`
-- WHEN an alert is sent in SendGrid mode
+**R39 — Resend sender.**
+`test_resend_sender_uses_from_env_and_never_sends_in_test_mode`
+- WHEN an alert is sent in Resend mode
 - THEN the request has the From address from `ALERT_EMAIL_FROM` and the
   user's verified address as recipient, with no amount in the subject
+- AND it carries `Idempotency-Key: budget-alert/<budget_id>/<period>`
 - AND in test/console mode no HTTP request is made.
+
+**R40 (Q11) — No email during the deletion grace period.**
+`test_no_alert_for_user_pending_deletion`
+- GIVEN a user with `deletion_requested_at` set and a budget over in the
+  current month
+- WHEN the worker runs
+- THEN no `budget_alerts` row is created and no email is sent
+- AND GIVEN an unsent alert row (`sent_at` NULL) from before the deletion
+  request, it is not retried while `deletion_requested_at` is set
+- AND if the deletion is cancelled (`deletion_requested_at` back to NULL)
+  in the same month, the budget is evaluated and alerts as usual (on the
+  next run that sees a change, [Q26](#q26)).
 
 ### Cross-cutting
 
@@ -935,7 +952,7 @@ migration is created by this spec.
 |---|---|---|---|
 | <a id="g1"></a>G1 | `budget_alerts.spent_minor` is `integer`, but the value written to it is a `SUM` of `integer` rows, which is `bigint`. | A user with more than 21,474,836.47 of spending in a budgeted tree in one month makes the alert insert fail with "integer out of range": no alert, and a `500` if not caught. | Make the column `bigint` in a Python-owned migration (no cross-boundary dependency). **Must land before the alert worker**, or one large user fails the whole run and the watermark stalls. **Fixed** by `0002_budget_alerts_spent_bigint.sql`. |
 | <a id="g2"></a>G2 | Nothing in the database ties `budgets.category_id` to a category of the same `user_id`. The FK checks only `categories.id`. | Ownership (C7) rests entirely on API code. A bug there links a budget to another user's category and leaks that user's spending total. | (a) API-only, covered by R7 — **proposed**. (b) Composite FK `(user_id, category_id) → categories (user_id, id)`: needs a unique constraint on a Drizzle-owned table, which is a cross-boundary dependency and needs explicit confirmation. |
-| <a id="g3"></a>G3 | `budget_alerts` has no claim/attempt state for sending: only `sent_at`. | "A retry may send it, without ever sending twice" cannot be guaranteed when two retries run at once; both see `sent_at IS NULL`. There is also no record of failed attempts. | **Chosen: (a)** for v1. Retry holds `SELECT ... FOR UPDATE SKIP LOCKED` on the row across the send (no schema change; holds a transaction open during the SendGrid call). (b) Add `claimed_at` / `attempts` / `last_error` later if needed. |
+| <a id="g3"></a>G3 | `budget_alerts` has no claim/attempt state for sending: only `sent_at`. | "A retry may send it, without ever sending twice" cannot be guaranteed when two retries run at once; both see `sent_at IS NULL`. There is also no record of failed attempts. | **Chosen: (a)** for v1. Retry holds `SELECT ... FOR UPDATE SKIP LOCKED` on the row across the send (no schema change; holds a transaction open during the Resend call). (b) Add `claimed_at` / `attempts` / `last_error` later if needed. |
 | <a id="g4"></a>G4 | No timezone anywhere: `users` has no timezone column (and is Drizzle-owned). | The server cannot know a user's local month. Per-user months on the server (e.g. for alerts) would need a Drizzle migration. | **Decided** ([Q1](#q1)): the client sends its local month on reads; the server default and alerts use UTC. |
 | <a id="g5"></a>G5 | `budgets` has no currency; `accounts.currency` is per account (default `PLN`) and transactions inherit it. | A category with spending from accounts in two currencies is summed as if it were one. `limit_minor` has no stated currency. The existing dashboard has the same behavior. | Accept for v1 and document ([Q8](#q8)), or add a currency column and filter by it. |
 | <a id="g6"></a>G6 | No stored locale for a user (Paraglide locale comes from the URL). | The over-budget email is sent outside a request, so there is no locale to pick. | English only for v1 ([Q14](#q14)). |
@@ -972,7 +989,7 @@ default this spec is written against.
 | <a id="q8"></a>Q8 | **Currency.** A budget has one limit, but accounts can have different currencies. | Amounts are summed as stored, as the dashboard does today (G5). |
 | Q9 | **Budget created already over.** A new budget whose category already exceeds the limit this month: email immediately? | Yes, at the next check; it is over. |
 | <a id="q10"></a>Q10 | **No email address.** `users.email` is nullable (legacy accounts) and may be unverified. | No email and no alert row; if the address is verified later in the month, the alert is sent then (R32). |
-| <a id="q11"></a>Q11 | **Accounts pending deletion.** During the grace period the user can still sign in. Do they still get over-budget emails? | **Proposed:** suppress them (the worker skips users with `deletion_requested_at` set). |
+| <a id="q11"></a>Q11 | **Accounts pending deletion.** During the grace period the user can still sign in. Do they still get over-budget emails? | **Decided:** suppress them. The worker skips users with `deletion_requested_at` set, both for new alerts and for retries of unsent ones (R40). |
 | <a id="q12"></a>Q12 | **Downgrade from Pro with more than 3 budgets.** Keep all, hide some, or force a choice? | Keep all; block only creating (same as the account limit). ADR 0002 marks this as not decided. |
 | Q13 | **Future-dated transactions** in the current month. | Counted; the window is the whole calendar month. |
 | <a id="q14"></a>Q14 | **Email content and language.** May the email contain amounts and the category name? Which language (G6)? | Amounts and category name allowed in the email (not in logs). English. |
@@ -988,7 +1005,7 @@ default this spec is written against.
 |---|---|---|
 | Q20 | **Token format and lifecycle** (ADR 0002). | **Decided:** see [Token](#token) and [contracts/ts-to-python-token.md](contracts/ts-to-python-token.md). |
 | <a id="q15"></a>Q15 | **Where the browser reaches the API.** The app's CSP is `connect-src 'self' ws: wss:` (`src/lib/http-security.ts`), so a browser call to a second origin is blocked today. | Same origin under `/budgets-api/` via a reverse proxy; see [contracts/browser-to-python-api.md](contracts/browser-to-python-api.md). |
-| <a id="q21"></a>Q21 | **Who sends the email** (ADR 0002). In `TEST_MODE`, emails are captured in the Node process's memory, so an email sent by Python directly is invisible to the E2E suite. | **Decided:** Python (the alert worker) sends through SendGrid, From address from an env variable ([contracts/email.md](contracts/email.md)). Consequence: the E2E suite's `/test-emails` cannot see these emails (Q24). |
+| <a id="q21"></a>Q21 | **Who sends the email** (ADR 0002). In `TEST_MODE`, emails are captured in the Node process's memory, so an email sent by Python directly is invisible to the E2E suite. | **Decided:** Python (the alert worker) sends through Resend, From address from an env variable ([contracts/email.md](contracts/email.md)). Consequence: the E2E suite's `/test-emails` cannot see these emails (Q24). |
 | Q22 | **Env variable name for the free limit** (ADR 0002). | `BILLING_FREE_MAX_BUDGETS`, on the Node side (the limit travels in the token). |
 | Q23 | **Session revocation.** Check `users.session_version` on each request, or accept the delay up to token expiry (ADR 0002 consequence)? | **Decided:** checked on every request through the token's `sv` claim (C3, R3b). |
 | Q24 | **Test database and how E2E reaches the Python API** (ADR 0001). `TEST_MODE` still uses in-memory PGlite, which has no `budgets` tables. | Undecided. Blocks R20's Node-side counterpart and all E2E coverage. |
@@ -999,6 +1016,6 @@ default this spec is written against.
 | ID | Question | Default in this spec |
 |---|---|---|
 | <a id="q26"></a>Q26 | **Watermark blind spots.** The watermark sees new transactions (`transactions.created_at`) and budget changes (`budgets.created_at`/`updated_at`). It does not see: an edited transaction (amount, date or category changed), a category moved under a budgeted parent, a transaction with `created_at` NULL, or a user who verifies their email mid-month (R32). Those can put a budget over without any email. | **Decided:** accept for v1. Only the first run of each month evaluates every budget (R37). These cases send no email for that month; a known gap against TASK.md. Revisit with an hourly sweep or Drizzle `updated_at` columns if it matters. |
-| <a id="q27"></a>Q27 | **Duplicate on crash.** SendGrid's Mail Send API has no idempotency key, so a crash after SendGrid accepted the message and before `sent_at` is written makes the retry send a second email. | **Proposed:** accept (rare). Log the claim key with each send. |
-| Q29 | **Env variable names.** | **Proposed:** `SENDGRID_API_KEY`, `ALERT_EMAIL_FROM` (Python only), plus a mode switch (`ALERT_EMAIL_PROVIDER=sendgrid\|console`, default `console`). Should the From address be the same as Node's `EMAIL_FROM`? |
+| <a id="q27"></a>Q27 | **Duplicate on crash.** A crash after Resend accepted the message and before `sent_at` is written makes the retry send a second email. | **Proposed:** send the claim key as Resend's `Idempotency-Key` (`budget-alert/<budget_id>/<period>`), so Resend drops the duplicate. Resend keeps a key only for a limited time (check the current window in Resend's docs); a retry after that can still send twice: accept (rare). Log the claim key with each send. |
+| Q29 | **Env variable names.** | **Proposed:** `RESEND_API_KEY` (same name as Node's; same or a separate Resend key), `ALERT_EMAIL_FROM` (Python only), plus a mode switch (`ALERT_EMAIL_PROVIDER=resend\|console`, default `console`). Should the From address be the same as Node's `EMAIL_FROM`? |
 | Q30 | **Worker in development and CI.** Who starts the worker locally, and does Playwright start it? | Undecided. Blocks the E2E email test (with Q24). |

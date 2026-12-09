@@ -29,7 +29,7 @@ Types are the Postgres types as created by the Drizzle migrations.
 | `users` | `email` | `text` | **yes** | Recipient of the over-budget email. Null for legacy accounts. |
 | `users` | `email_verified_at` | `timestamptz` | yes | Only verified addresses are emailed. |
 | `users` | `session_version` | `integer` | no | Only if revocation checking is adopted (spec Q23). |
-| `users` | `deletion_requested_at` | `timestamptz` | yes | Alert worker skips users in the deletion grace period (spec Q11, proposed). |
+| `users` | `deletion_requested_at` | `timestamptz` | yes | Alert worker skips users in the deletion grace period (spec Q11, decided). |
 | `categories` | `id` | `text`, primary key | no | Target of `budgets.category_id` FK. |
 | `categories` | `user_id` | `text` | no | Ownership check on create/reassign; scoping the tree walk. |
 | `categories` | `parent_id` | `text`, **no foreign key** | yes | Tree walk. May point at a missing row, another user's row, or form a cycle. |

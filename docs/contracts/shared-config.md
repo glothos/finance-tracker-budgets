@@ -35,8 +35,9 @@ can be right on one side and wrong on the other with no error.
 | `BILLING_FREE_MAX_BUDGETS` (default `3`, positive integer) | Node (`env.billing.freeMaxBudgets` → `Entitlements.maxBudgets`) | Python enforces the number, received as the token's `maxBudgets` claim. Python has no limit setting of its own. |
 | `BUDGETS_API_URL` *(proposed)* | Node | Server-to-server base URL for the GDPR export call. Not needed by the browser if the API is same-origin. |
 | `APP_BASE_URL` | Node (email links, required in production) | Python needs the same value if it builds links in the over-budget email, or for CORS if the API is on a separate origin. |
-| `EMAIL_FROM` | Node | Python sends the over-budget email itself through SendGrid ([email.md](email.md)). Whether `ALERT_EMAIL_FROM` must equal this is open (spec Q29). |
-| `SENDGRID_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_PROVIDER` *(proposed names)* | Python (alert worker) | Not read by Node. `ALERT_EMAIL_PROVIDER=console` (default) never sends; `sendgrid` requires the other two. |
+| `EMAIL_FROM` | Node | Python sends the over-budget email itself through Resend ([email.md](email.md)). Whether `ALERT_EMAIL_FROM` must equal this is open (spec Q29). |
+| `RESEND_API_KEY` | Node (`EMAIL_PROVIDER=resend`); Python alert worker *(proposed, spec Q29)* | Same variable name on both sides, set separately (repo-root `.env.local` / `backend/.env`). May be the same key or a separate Resend key. |
+| `ALERT_EMAIL_FROM`, `ALERT_EMAIL_PROVIDER` *(proposed names)* | Python (alert worker) | Not read by Node. `ALERT_EMAIL_PROVIDER=console` (default) never sends; `resend` requires `RESEND_API_KEY` and `ALERT_EMAIL_FROM`. |
 | `BILLING_FREE_MAX_ACCOUNTS`, Stripe variables | Node | Not shared. Listed to make clear that Python does not read them; only the resolved budget limit arrives in the token. |
 
 ### Constants duplicated in code

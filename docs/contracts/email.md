@@ -6,8 +6,8 @@ month." (TASK.md)
 - **Decided:** the once-per-month guarantee is the `budget_alerts` primary
   key; `sent_at` records an actual send (migration, spec).
 - **Decided:** the Python alert worker (Procrastinate, every 60 s) runs the
-  check and sends the email itself through **SendGrid** — option A below,
-  with SendGrid instead of Resend (spec Q5, Q21; spec "Alert worker").
+  check and sends the email itself through **Resend**, the provider Node
+  already uses — option A below (spec Q5, Q21; spec "Alert worker").
 
 ## Owner
 
@@ -16,7 +16,7 @@ month." (TASK.md)
 | Deciding that an alert is due; claiming it; recording `sent_at` | Python (`budget_alerts` is Python-owned). |
 | The existing email provider: `sendEmail`, provider selection, Resend credentials, the `TEST_MODE` capture buffer and `/test-emails` | TypeScript (`src/server/email.ts`, `src/server/env.ts`, `src/routes/test-emails.ts`). |
 | Recipient address and its verification state | TypeScript (`users.email`, `users.email_verified_at`). Python reads them ([python-to-ts-owned-tables.md](python-to-ts-owned-tables.md)). |
-| Actually sending the over-budget email | Python alert worker, via SendGrid. From address from an env variable (proposed `ALERT_EMAIL_FROM`; spec Q29). |
+| Actually sending the over-budget email | Python alert worker, via Resend. From address from an env variable (proposed `ALERT_EMAIL_FROM`; spec Q29). |
 
 ## Fields
 
@@ -84,7 +84,7 @@ Sequence (the same for either sender):
 
 ### The sender choice
 
-**Decided: A, with SendGrid** (the table is kept for the reasoning).
+**Decided: A, with Resend** (the table is kept for the reasoning).
 
 | | A. Python sends directly | B. Python asks Node to send |
 |---|---|---|
@@ -106,14 +106,14 @@ bearer token; the endpoint is not reachable from the browser.
 | The check runs twice for the same budget and month | The second insert conflicts and sends nothing. One email. |
 | Two checks run concurrently | One insert wins; the other sees no inserted row and sends nothing. One email. |
 | The provider fails | Row exists with `sent_at` NULL. The user's request still succeeds. A retry sends it. |
-| Python crashes after the provider accepted the message but before `sent_at` is written | The retry sends it again: two emails. SendGrid's Mail Send API has no idempotency key, so this window stays open (spec Q27, accepted for v1). |
+| Python crashes after the provider accepted the message but before `sent_at` is written | The worker sends the claim key (`budget-alert/<budget_id>/<period>`) as Resend's `Idempotency-Key`, so a retry within Resend's key window is dropped by Resend: one email. A retry after the window sends a second email (spec Q27, proposed, accepted for v1). |
 | Two retries run at once | Both see `sent_at IS NULL` and both send, unless the retry locks the row (spec G3). |
 | The email is sent before the claim row is inserted | Duplicates on every check. The order in the sequence is the contract. |
 | A retry sends an alert for a past month | The user gets a stale "over budget" email weeks later. Retries are limited to the current period. |
 | The budget is removed between claim and send | The claim row is gone (cascade). The sender must re-read the row and skip if it is missing. |
 | The user has no verified email | No row, no email. If they verify later in the same month, the alert is sent then. |
 | The user is hard-deleted | Rows cascade away. Nothing to send. |
-| The email is sent in the wrong provider mode (e.g. Python uses SendGrid while Node is in `TEST_MODE`) | Real emails from a test run. Python's mode (proposed `ALERT_EMAIL_PROVIDER`, default `console`) must never be `sendgrid` in development or tests; this is the main risk of A. |
+| The email is sent in the wrong provider mode (e.g. Python uses Resend while Node is in `TEST_MODE`) | Real emails from a test run. Python's mode (proposed `ALERT_EMAIL_PROVIDER`, default `console`) must never be `resend` in development or tests; this is the main risk of A. |
 | Amounts or the address are written to logs | Violates the logging rule shared with `compliance.server.ts`: ids and counts only. |
 | The sender uses a different `EMAIL_FROM` than Node | Deliverability and trust problems; mail from two identities for one product. |
 
@@ -131,12 +131,11 @@ bearer token; the endpoint is not reachable from the browser.
 | `backend/tests/test_alerts.py::test_logs_carry_no_amounts_or_addresses` | Python | planned |
 | These Python tests use a fake sender injected into the check. They prove the claim logic, not delivery. | | |
 | `tests/e2e/budgets.spec.ts` — spending over a budget produces exactly one email, and a second transaction in the same month produces no second one | E2E | blocked: `/test-emails` cannot see Python-sent mail; needs a Python capture mode, the worker running under Playwright (spec Q30) and E2E access to the Python API (spec Q24) |
-| `backend/tests/test_email_sender.py` (spec R39) — SendGrid request uses `ALERT_EMAIL_FROM`; console/test mode makes no HTTP call | Python | planned |
+| `backend/tests/test_email_sender.py` (spec R39) — Resend request uses `ALERT_EMAIL_FROM` and the claim key as `Idempotency-Key`; console/test mode makes no HTTP call | Python | planned |
 
 ## Open
 
 - Env variable names and whether the From address matches Node's
   `EMAIL_FROM` (spec Q29).
 - Watermark blind spots (spec Q26).
-- Emails during the account-deletion grace period (spec Q11).
 - Whether the email may contain amounts (spec Q14).
