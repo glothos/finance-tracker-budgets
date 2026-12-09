@@ -177,3 +177,59 @@ def test_cors_rejects_other_origins(api: TestClient) -> None:
     assert preflight.status_code == 400
     assert "access-control-allow-origin" not in preflight.headers
     assert "access-control-allow-origin" not in simple.headers
+
+
+def test_routing_errors_come_before_the_token(api: TestClient, seed: Seed) -> None:
+    """Spec "Order of checks", step 1: no token needed for 404/405."""
+    assert_problem(api.get("/budgets-api/v1/nope"), 404, "not_found")
+    assert_problem(api.put(BUDGETS), 405, "method_not_allowed")
+    assert_problem(api.post(f"{BUDGETS}/me", headers=auth(seed.user())), 405, "method_not_allowed")
+
+
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_malformed_json_is_422_even_without_a_valid_token(
+    api: TestClient, seed: Seed, method: str
+) -> None:
+    """Spec "Order of checks", step 2 (known exception to "401 first"):
+    FastAPI parses the JSON body before it runs the token dependency."""
+    path = BUDGETS if method == "POST" else f"{BUDGETS}/some-id"
+    headers = {"Authorization": "Bearer garbage", "Content-Type": "application/json"}
+    response = api.request(method, path, content=b"{", headers=headers)
+    assert_problem(response, 422, "validation_error")
+
+
+def test_post_error_precedence(api: TestClient, seed: Seed) -> None:
+    """Spec "Order of checks", steps 3-5 on POST /budgets."""
+    user = seed.user()
+    category = seed.category(user)
+    create_budget(api, user, category, 100)
+    at_limit = auth(user, max_budgets=1)
+
+    # Token before fields.
+    response = api.post(BUDGETS, json={"limit_minor": -1}, headers={"Authorization": "Bearer x"})
+    assert_problem(response, 401, "unauthorized")
+    # Fields before the category.
+    response = api.post(BUDGETS, json={"category_id": "nope", "limit_minor": 0}, headers=at_limit)
+    assert_problem(response, 422, "validation_error")
+    # Category before the plan limit.
+    response = api.post(BUDGETS, json={"category_id": "nope", "limit_minor": 5}, headers=at_limit)
+    assert_problem(response, 404, "category_not_found")
+    # Plan limit before the duplicate.
+    response = api.post(BUDGETS, json={"category_id": category, "limit_minor": 5}, headers=at_limit)
+    assert_problem(response, 403, "budget_limit_reached")
+    # Under the limit, the duplicate.
+    response = api.post(BUDGETS, json={"category_id": category, "limit_minor": 5}, headers=auth(user))
+    assert_problem(response, 409, "budget_exists")
+
+
+def test_budgets_me_is_reserved(api: TestClient, seed: Seed) -> None:
+    """GET /budgets/me is the token echo; PATCH and DELETE on it address a
+    budget with id "me", which never exists (ids are UUIDs)."""
+    user = seed.user()
+    assert api.get(f"{BUDGETS}/me", headers=auth(user)).json() == {
+        "user_id": user,
+        "max_budgets": 3,
+    }
+    assert_problem(api.delete(f"{BUDGETS}/me", headers=auth(user)), 404, "budget_not_found")
+    response = api.patch(f"{BUDGETS}/me", json={"limit_minor": 5}, headers=auth(user))
+    assert_problem(response, 404, "budget_not_found")

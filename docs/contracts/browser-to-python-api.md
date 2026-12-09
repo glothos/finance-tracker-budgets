@@ -70,7 +70,7 @@ Client rules (TypeScript side of the contract):
 
 | Violation | Result |
 |---|---|
-| API served from a different origin than the page | **Blocked today.** The CSP sent on every page is `connect-src 'self' ws: wss:` (`src/lib/http-security.ts`), so the browser refuses the request before it is sent. Fixing it that way needs three changes together: the API origin added to `connect-src`, CORS on the Python API (allow the app origin, `Authorization` and `Content-Type` headers, `GET, POST, PATCH, DELETE`, preflight), and the API origin made known to the client at build or run time. Same-origin routing needs none of these. |
+| API served from a different origin than the page | **Blocked today.** The CSP sent on every page is `connect-src 'self' ws: wss:` (`src/lib/http-security.ts`), so the browser refuses the request before it is sent. Fixing it that way needs three changes together: the API origin added to `connect-src`, the app origin in the Python API's `CORS_ORIGINS` (CORS itself is implemented, see the spec's Endpoints notes), and the API origin made known to the client at build or run time. Same-origin routing needs none of these. |
 | Client sends a field the API does not know, or a float/string amount | `422 validation_error` with `errors[]`. |
 | API adds a response field | Compatible. The client ignores unknown fields. |
 | API removes or renames a response field, or changes a type | Breaking. The client renders `undefined`/`NaN`. Caught by the OpenAPI snapshot test below. |

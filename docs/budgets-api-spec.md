@@ -17,8 +17,8 @@ Cross-boundary contracts are in [`contracts/`](contracts/README.md).
   changed. Every proposal is also listed in [Open questions](#open-questions).
 
 **Implemented:** token verification, E1 (`GET /budgets`), E1b
-(`GET /budgets/{id}`), both with the optional `month` parameter, E2 (`POST /budgets`), E3 (`PATCH /budgets/{id}`) and
-E4 (`DELETE /budgets/{id}`), with spent amounts, the plan limit and problem
+(`GET /budgets/{id}`), both with the optional `month` parameter, E2 (`POST /budgets`), E3 (`PATCH /budgets/{id}`),
+E4 (`DELETE /budgets/{id}`) and E9 (`GET /budgets/me`), with spent amounts, the plan limit and problem
 documents. Not yet: E5 (export), E6/E7 (health) and the over-budget
 email (the [alert worker](#alert-worker); specified, not built).
 
@@ -146,6 +146,7 @@ integer (`10.0`, `"10"` and `true` are rejected).
 | E6 | `GET` | `/health` | — | `200` `{ "status": "ok" }`. No auth, no database. Same shape as Node's `/health`. | — |
 | E7 | `GET` | `/health/ready` | — | `200` when the database answers and all Python migrations are applied; otherwise `503`. No auth. | `503 service_unavailable` |
 | E8 | — | — | — | **Removed.** The over-budget check has no HTTP trigger; it runs in the [alert worker](#alert-worker) ([Q5](#q5), decided). | — |
+| E9 | `GET` | `/budgets/me` | — | `200` `{ "user_id": string, "max_budgets": integer \| null }`: the verified token's user and limit, echoed back. No database read beyond the token's user check. | `401 unauthorized` |
 
 Notes:
 
@@ -172,6 +173,21 @@ Notes:
 - A category that belongs to another user is `404 category_not_found`,
   identical to a category that does not exist. *(Decided, existing spec.)*
 - Any 5xx is `500 internal_error` with no internal detail in the body.
+- `/budgets/me` (E9) is matched before `/budgets/{budget_id}`, so `me` is
+  never read as a budget id by `GET`. `POST`/`PUT` on it are
+  `405 method_not_allowed`. `PATCH` and `DELETE` on it address a budget with
+  the id `me`, which cannot exist (ids are UUIDs), so they are
+  `404 budget_not_found`.
+- **CORS** is configured by `CORS_ORIGINS` (Python only, `backend/.env` or
+  the environment): exact origins `scheme://host[:port]`, comma-separated or
+  a JSON list, default `http://localhost:3000`. No wildcard and no path; an
+  invalid value stops the API at startup. Allowed: methods `GET`, `POST`,
+  `PATCH`, `DELETE`; request headers `Authorization`, `Content-Type`;
+  exposed header `Location`; preflight cached 600 s. Credentials are never
+  allowed (the token is a header, not a cookie). Error responses carry the
+  same CORS headers, so the client can read the problem document. Other
+  origins get no CORS headers. With same-origin routing ([Q15](#q15)) the
+  browser does not use CORS at all.
 
 ## Errors
 
@@ -235,8 +251,40 @@ Example:
 | `budget_exists` | 409 | The category already has a budget (create or reassign). |
 | `validation_error` | 422 | Body is not valid JSON, has a missing/unknown/mistyped field, `limit_minor` is out of range, a `PATCH` has no fields, or the `month` query parameter is invalid. Carries `errors`. |
 | `not_found` | 404 | Unknown path. |
+| `method_not_allowed` | 405 | Known path, unsupported method (e.g. `PUT /budgets`). |
 | `internal_error` | 500 | Anything unexpected. |
 | `service_unavailable` | 503 | Database unreachable / not ready. |
+
+### Order of checks
+
+When a request has several problems, the first failing check decides the
+response:
+
+1. **Routing.** Unknown path: `404 not_found`. Known path, wrong method:
+   `405 method_not_allowed`. No token is needed for these.
+2. **JSON syntax** (`POST`, `PATCH`). A body that is not valid JSON is
+   `422 validation_error`, **even without a valid token**: FastAPI parses
+   the body before it runs the token check. This is the only exception to
+   "a bad token is always `401`".
+3. **Token.** `401 unauthorized`.
+4. **Fields and query.** Missing, unknown or mistyped body fields, an
+   out-of-range `limit_minor`, an empty `PATCH`, an invalid `month`:
+   `422 validation_error`.
+5. **Domain checks**, in this order:
+   - `POST /budgets`: category ownership (`404 category_not_found`), then the
+     plan limit (`403 budget_limit_reached`), then the one-budget-per-category
+     rule (`409 budget_exists`). So a user at the limit who sends an unknown
+     category gets `404`, and one who sends an already-budgeted category gets
+     `403`.
+   - `PATCH /budgets/{id}`: the budget (`404 budget_not_found`), then the new
+     category (`404 category_not_found`), then uniqueness
+     (`409 budget_exists`).
+   - `GET` / `DELETE /budgets/{id}`: `404 budget_not_found`.
+
+Tests: `test_routing_errors_come_before_the_token`,
+`test_malformed_json_is_422_even_without_a_valid_token`,
+`test_post_error_precedence`, `test_missing_budget_wins_over_missing_category`,
+`test_invalid_token_is_401_before_month_is_validated`.
 
 Differences from the existing behavior that the client must absorb (they
 cannot be made identical):
