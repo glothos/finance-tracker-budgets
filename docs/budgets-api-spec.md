@@ -17,7 +17,7 @@ Cross-boundary contracts are in [`contracts/`](contracts/README.md).
   changed. Every proposal is also listed in [Open questions](#open-questions).
 
 **Implemented:** token verification, E1 (`GET /budgets`), E1b
-(`GET /budgets/{id}`), E2 (`POST /budgets`), E3 (`PATCH /budgets/{id}`) and
+(`GET /budgets/{id}`), both with the optional `month` parameter, E2 (`POST /budgets`), E3 (`PATCH /budgets/{id}`) and
 E4 (`DELETE /budgets/{id}`), with spent amounts, the plan limit and problem
 documents. Not yet: E5 (export), E6/E7 (health), E8 and the over-budget
 email.
@@ -51,8 +51,10 @@ email.
   summary under [Token](#token).
 - "This month" is a calendar month over `transactions.date`. Nothing is stored
   for the reset: a new month starts at zero because the window moves.
-  *(Decided.)* The timezone that decides which month is "current" is
-  **proposed: UTC** ([Q1](#q1)).
+  *(Decided.)* The reads (E1, E1b) take an optional `month=YYYY-MM` query
+  parameter; without it, and on every other endpoint and the over-budget
+  check, the month is the current **UTC** month. The web client always sends
+  the browser's local month. *(Decided, [Q1](#q1).)*
 - The API takes the current time from one injectable clock. It never uses
   `CURRENT_DATE`, `now()::date` or `date_trunc(..., now())` in SQL to find the
   month, because those follow the database session `TimeZone` (the local dev
@@ -135,8 +137,8 @@ integer (`10.0`, `"10"` and `true` are rejected).
 
 | # | Method | Path | Request | Success response | Errors (`status code`) |
 |---|---|---|---|---|---|
-| E1 | `GET` | `/budgets` | — | `200` `{ "period": "YYYY-MM-01", "max_budgets": 3 \| null, "budgets": [Budget] }`. Ordered by `created_at`, then `id`. Empty list is `200`, not an error. | `401 unauthorized` |
-| E1b | `GET` | `/budgets/{budget_id}` | — | `200` `Budget` | `401 unauthorized` · `404 budget_not_found` |
+| E1 | `GET` | `/budgets` | Query: `month=YYYY-MM`, optional | `200` `{ "period": "YYYY-MM-01", "max_budgets": 3 \| null, "budgets": [Budget] }`. `period` is the first day of the month the amounts are for. Ordered by `created_at`, then `id`. Empty list is `200`, not an error. | `401 unauthorized` · `422 validation_error` (bad `month`) |
+| E1b | `GET` | `/budgets/{budget_id}` | Query: `month=YYYY-MM`, optional | `200` `Budget` | `401 unauthorized` · `404 budget_not_found` · `422 validation_error` (bad `month`) |
 | E2 | `POST` | `/budgets` | `{ "category_id": string, "limit_minor": integer }` (both required) | `201` `Budget`, `Location: /budgets-api/v1/budgets/{id}` | `401 unauthorized` · `403 budget_limit_reached` · `404 category_not_found` · `409 budget_exists` · `422 validation_error` |
 | E3 | `PATCH` | `/budgets/{budget_id}` | `{ "limit_minor"?: integer, "category_id"?: string }` — at least one. `category_id: null` and `limit_minor: null` are not allowed (a budget cannot be orphaned by the client). | `200` `Budget`: the same body as E1b, with `spent_minor`, `remaining_minor` and `over_budget` recomputed for the new limit or category. Alerts are untouched (C35). | `401 unauthorized` · `404 budget_not_found` · `404 category_not_found` · `409 budget_exists` · `422 validation_error` |
 | E4 | `DELETE` | `/budgets/{budget_id}` | — | `204`, no body. Alert history is removed with it (FK cascade). | `401 unauthorized` · `404 budget_not_found` |
@@ -147,6 +149,16 @@ integer (`10.0`, `"10"` and `true` are rejected).
 
 Notes:
 
+- `month` (E1, E1b only) chooses the calendar month that `spent_minor`,
+  `remaining_minor` and `over_budget` are computed for. Format `YYYY-MM`,
+  ASCII digits, from `0001-01` to `9999-11` (`9999-12` has no representable
+  end). Past and future months are allowed. It does not filter which budgets
+  are listed: every budget the user has now is returned, with its current
+  limit. Without it, the current UTC month is used. Anything else is
+  `422 validation_error` with `errors[].field == "month"`; a bad token is
+  still `401` first. POST and PATCH ignore it and answer for the current UTC
+  month. The web client sends `currentLocalMonth()`
+  (`src/lib/budget-month.ts`).
 - `max_budgets` is the token's `maxBudgets` claim, echoed back: an integer
   limit, or `null` for unlimited (same convention as
   `Entitlements.maxAccounts`). The number is computed in TypeScript
@@ -197,7 +209,7 @@ extension members, at the top level:
 | `error` | existing convention | string | **Always present, equal to `detail`.** Lets `"error" in result` keep working. |
 | `code` | existing convention | string | **Always present.** One of the codes below. The UI localizes by `code` (i18n rule: no hardcoded English in the UI); `error` is only a fallback. |
 | `limit` | existing convention | integer | Only with `budget_limit_reached`. Same name and meaning as in `account_limit_reached`. |
-| `errors` | new | array of `{ "field": string, "message": string }` | Only with `validation_error`. `field` is the request body field name, or `"body"`. |
+| `errors` | new | array of `{ "field": string, "message": string }` | Only with `validation_error`. `field` is the request body field name, the query parameter name (`"month"`), or `"body"`. |
 
 Example:
 
@@ -221,7 +233,7 @@ Example:
 | `budget_not_found` | 404 | No budget with that id for this user. |
 | `category_not_found` | 404 | No category with that id for this user. |
 | `budget_exists` | 409 | The category already has a budget (create or reassign). |
-| `validation_error` | 422 | Body is not valid JSON, has a missing/unknown/mistyped field, `limit_minor` is out of range, or a `PATCH` has no fields. Carries `errors`. |
+| `validation_error` | 422 | Body is not valid JSON, has a missing/unknown/mistyped field, `limit_minor` is out of range, a `PATCH` has no fields, or the `month` query parameter is invalid. Carries `errors`. |
 | `not_found` | 404 | Unknown path. |
 | `internal_error` | 500 | Anything unexpected. |
 | `service_unavailable` | 503 | Database unreachable / not ready. |
@@ -246,10 +258,11 @@ cannot be made identical):
 - Only spending counts: transactions with `amount_minor < 0`, summed as
   `-amount_minor`. Income and refunds (`> 0`) never reduce the spent amount.
   *(Decided, TASK.md.)*
-- The window is the current calendar month: `date >= first day` and
-  `date < first day of next month`. `transactions.date` is a `date` with no
-  time, so a transaction's month is never ambiguous; only "which month is
-  current" depends on the timezone ([Q1](#q1)).
+- The window is one calendar month: `date >= first day` and
+  `date < first day of next month`. It is the `month` the client asked for,
+  or the current UTC month ([Q1](#q1)). `transactions.date` is a `date` with
+  no time, so a transaction's month is never ambiguous; only "which month is
+  current" depends on the timezone.
 - A budget on a parent category includes spending in all its descendants. The
   tree is walked in SQL with a recursive CTE, because `categories.parent_id`
   has no foreign key and no depth limit. *(Decided.)* Because there is no
@@ -389,7 +402,7 @@ client gets a specific error, and the database is the backstop.
 | C20 | Deleting a budget deletes its alerts. | DB (`ON DELETE CASCADE` on `budget_alerts.budget_id`) | `204`; no alert rows remain. |
 | C21 | `updated_at` reflects the last change. | **API only** — the column has a default but no trigger ([G7](#g7)) | Not client-visible as an error. Every `UPDATE` sets `updated_at = now()`. |
 | C22 | Only spending counts toward `spent_minor` (`amount_minor < 0`). | API (SQL) | Not an error. Positive amounts are ignored. |
-| C23 | Only the current calendar month counts. | API (SQL with bound month boundaries) | Not an error. Other months are ignored. |
+| C23 | Only one calendar month counts: the requested `month`, or the current UTC month. | API (SQL with bound month boundaries) | Not an error. Other months are ignored. An invalid `month` is `422 validation_error`. |
 | C24 | A parent budget includes all descendants; only the user's own categories and transactions; no infinite loop on cyclic data. | API (recursive CTE) | Not an error. A cycle must not hang or double count. |
 | C25 | Uncategorized transactions are never counted. | API (SQL) | Not an error. |
 | C26 | `over_budget` is strict: `spent_minor > limit_minor`. | API | Not an error. Equal is `over_budget: false`. |
@@ -623,6 +636,36 @@ a fixed injected clock, and tokens minted by a test helper. "User A" and
 - AND WHEN the clock is moved to `2027-01-01`
 - THEN `spent_minor` is `1000`, with no write having happened in between.
 
+**R23b (C23) — Reads compute the requested month.**
+`test_list_computes_spent_for_the_requested_month`,
+`test_read_computes_spent_for_the_requested_month`,
+`test_month_does_not_change_which_budgets_are_listed`
+- GIVEN the clock is `2027-01-15` and spending of `-1000` in December,
+  `-3000` in January and `-7000` in February, with a limit of `5000`
+- WHEN budgets are listed or read with `month=2026-12`, `2027-01`,
+  `2027-02`, `2027-03`
+- THEN `period` is that month's first day and `spent_minor` is `1000`,
+  `3000`, `7000`, `0`, with `remaining_minor` and `over_budget` to match
+- AND every budget is listed for any month, with its current limit.
+
+**R23c (C23, Q1) — Without `month`, the current UTC month.**
+`test_without_month_the_current_utc_month_is_used`,
+`test_post_and_patch_ignore_month_and_use_the_current_utc_month`
+- GIVEN the clock is `2027-01-31 23:30 UTC` (already February in UTC+1)
+- WHEN budgets are listed or read without `month`
+- THEN the amounts are January's
+- AND WITH `month=2027-02` they are February's
+- AND POST and PATCH answer for January whatever `month` holds.
+
+**R23d (C23) — An invalid `month` is rejected.**
+`test_invalid_month_is_422`, `test_boundary_years_are_accepted`,
+`test_invalid_token_is_401_before_month_is_validated`
+- WHEN `month` is empty, not exactly `YYYY-MM` in ASCII digits, month `00` or
+  `13`, year `0000`, or `9999-12`
+- THEN both reads are `422 validation_error` with `errors[].field == "month"`
+- AND `0001-01` and `9999-11` are accepted
+- AND with an invalid token the response is `401`, not `422`.
+
 **R24 (C24) — A parent budget includes descendants, safely.**
 `test_parent_budget_includes_descendants_only_own_and_survives_cycles`
 - GIVEN categories Parent > Child > Grandchild for user A, a sibling category
@@ -735,7 +778,7 @@ migration is created by this spec.
 | <a id="g1"></a>G1 | `budget_alerts.spent_minor` is `integer`, but the value written to it is a `SUM` of `integer` rows, which is `bigint`. | A user with more than 21,474,836.47 of spending in a budgeted tree in one month makes the alert insert fail with "integer out of range": no alert, and a `500` if not caught. | Make the column `bigint` in a Python-owned migration (no cross-boundary dependency). |
 | <a id="g2"></a>G2 | Nothing in the database ties `budgets.category_id` to a category of the same `user_id`. The FK checks only `categories.id`. | Ownership (C7) rests entirely on API code. A bug there links a budget to another user's category and leaks that user's spending total. | (a) API-only, covered by R7 — **proposed**. (b) Composite FK `(user_id, category_id) → categories (user_id, id)`: needs a unique constraint on a Drizzle-owned table, which is a cross-boundary dependency and needs explicit confirmation. |
 | <a id="g3"></a>G3 | `budget_alerts` has no claim/attempt state for sending: only `sent_at`. | "A retry may send it, without ever sending twice" cannot be guaranteed when two retries run at once; both see `sent_at IS NULL`. There is also no record of failed attempts. | (a) Retry holds `SELECT ... FOR UPDATE SKIP LOCKED` on the row across the send (no schema change; holds a transaction open during an HTTP call). (b) Add `claimed_at` / `attempts` / `last_error`. |
-| <a id="g4"></a>G4 | No timezone anywhere: `users` has no timezone column (and is Drizzle-owned). | "This month" can only use one global timezone ([Q1](#q1)). Per-user months would need a Drizzle migration. | Global UTC — **proposed**. |
+| <a id="g4"></a>G4 | No timezone anywhere: `users` has no timezone column (and is Drizzle-owned). | The server cannot know a user's local month. Per-user months on the server (e.g. for alerts) would need a Drizzle migration. | **Decided** ([Q1](#q1)): the client sends its local month on reads; the server default and alerts use UTC. |
 | <a id="g5"></a>G5 | `budgets` has no currency; `accounts.currency` is per account (default `PLN`) and transactions inherit it. | A category with spending from accounts in two currencies is summed as if it were one. `limit_minor` has no stated currency. The existing dashboard has the same behavior. | Accept for v1 and document ([Q8](#q8)), or add a currency column and filter by it. |
 | <a id="g6"></a>G6 | No stored locale for a user (Paraglide locale comes from the URL). | The over-budget email is sent outside a request, so there is no locale to pick. | English only for v1 ([Q14](#q14)). |
 | <a id="g7"></a>G7 | `budgets.updated_at` has a default but no trigger. | It stays at the creation time unless every `UPDATE` sets it (C21). | API sets it — **proposed**; or add a trigger. |
@@ -758,7 +801,7 @@ default this spec is written against.
 
 | ID | Question | Default in this spec |
 |---|---|---|
-| <a id="q1"></a>Q1 | **Timezone of "month".** "Budgets reset every month" — at midnight in which timezone? A user in Poland at 00:30 on the 1st is still in the previous month in UTC. | UTC, one global setting, matching `monthStart()` in `src/server/ai-usage.server.ts`. No per-user timezone exists (G4). |
+| <a id="q1"></a>Q1 | **Timezone of "month".** "Budgets reset every month" — at midnight in which timezone? A user in Poland at 00:30 on the 1st is still in the previous month in UTC. | **Decided:** E1 and E1b take an optional `month=YYYY-MM`; the default is the current UTC month (matching `monthStart()` in `src/server/ai-usage.server.ts`). Reason: the dashboard uses the browser's local month (`getPeriodDates` in `src/routes/_authed/dashboard.tsx`), so the web client sends `currentLocalMonth()` (`src/lib/budget-month.ts`, same logic) and budgets show the same month as the dashboard. Writes and the over-budget check ([Q6](#q6)) stay on the UTC month. No per-user timezone is stored (G4). |
 | <a id="q2"></a>Q2 | **Subcategories.** "A budget on a parent category includes spending in its subcategories" — may a parent and its child both have a budget? Is the child's spending then counted in both? All depths, or one level? Does the parent's own direct spending count? | Both may have budgets; they are independent, so the child's spending shows in both. All depths. Parent's direct spending counts. |
 | Q3 | **Moving a category.** If a category is moved under another parent mid-month, does its spending this month move with it? | Yes. Spent is computed on read from the current tree; there is no history of the tree. |
 | Q4 | **Deleted categories.** Remove the budget with the category, or keep it? When transactions are reassigned to another category during the delete, their spending moves to that category's budget and can push it over. Should the category-delete dialog (existing Node UI) warn that a budget is attached? | Keep as an orphan (ADR 0002). Reassigned spending counts toward the target's budget and can alert. No change to the existing delete dialog. |

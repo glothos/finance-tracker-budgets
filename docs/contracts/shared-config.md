@@ -46,7 +46,7 @@ can be right on one side and wrong on the other with no error.
 | API path prefix | Client base path | Router prefix | `/budgets-api/v1`. |
 | Error codes | Paraglide message per code | Code emitted per error | Every code in the spec's error table has a message. |
 | Money unit | Integer minor units (`src/lib/money`) | Integer minor units | No floats, no conversion. |
-| Month timezone | Client shows "this month" | Server computes the window | UTC (spec Q1). The client must display the `period` the API returns rather than compute its own, or the two disagree near month boundaries. |
+| Month timezone | Client sends `month=currentLocalMonth()` (`src/lib/budget-month.ts`, same logic as the dashboard's current month) | Server computes the window for that month; without `month`, the current UTC month | Browser local month on reads, UTC otherwise (spec Q1). The client displays the `period` the API returns. |
 
 ### Database session settings
 

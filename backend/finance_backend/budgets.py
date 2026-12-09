@@ -1,7 +1,9 @@
 """Budget endpoints (spec E1, E2, E4, plus GET by id).
 
 Every handler takes the user from the verified token (`get_principal`) and
-passes it to every query; the month comes from the injected clock.
+passes it to every query. The month is the current UTC month from the
+injected clock, except on the two reads, which accept `?month=YYYY-MM`
+(spec Q1: the web client sends the browser's local month).
 """
 
 from __future__ import annotations
@@ -11,8 +13,9 @@ import uuid
 from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from psycopg import errors as pg_errors
+from pydantic import AfterValidator
 
 from finance_backend import budgets_repo as repo
 from finance_backend.auth import Principal, Unauthorized, get_clock, get_principal
@@ -34,16 +37,42 @@ CurrentPrincipal = Annotated[Principal, Depends(get_principal)]
 DbPool = Annotated[Pool, Depends(get_pool)]
 Clock = Annotated[Callable[[], int], Depends(get_clock)]
 
+
+
+def _valid_month(value: str | None) -> str | None:
+    if value is not None:
+        Month.parse(value)  # ValueError -> 422 validation_error on `month`
+    return value
+
+
+# Query parameters are validated after the dependencies, so a bad token is
+# always 401 whatever `month` holds.
+MonthQuery = Annotated[
+    str | None,
+    Query(
+        description="Month to compute spending for, YYYY-MM. Default: the current UTC month.",
+        examples=["2027-01"],
+    ),
+    AfterValidator(_valid_month),
+]
+
+
+def _read_month(month: str | None, clock: Callable[[], int]) -> Month:
+    return Month.parse(month) if month is not None else Month.containing(clock())
+
+
 router = APIRouter(prefix=API_PREFIX)
 
 
 @router.get("/budgets", response_model=BudgetList)
-async def list_budgets(principal: CurrentPrincipal, pool: DbPool, clock: Clock) -> BudgetList:
-    month = Month.containing(clock())
+async def list_budgets(
+    principal: CurrentPrincipal, pool: DbPool, clock: Clock, month: MonthQuery = None
+) -> BudgetList:
+    period = _read_month(month, clock)
     async with pool.connection() as conn:
-        rows = await repo.list_budgets(conn, principal.user_id, month)
+        rows = await repo.list_budgets(conn, principal.user_id, period)
     return BudgetList(
-        period=month.start,
+        period=period.start,
         max_budgets=principal.max_budgets,
         budgets=[Budget.from_row(row) for row in rows],
     )
@@ -87,10 +116,15 @@ async def create_budget(
 
 @router.get("/budgets/{budget_id}", response_model=Budget)
 async def read_budget(
-    budget_id: str, principal: CurrentPrincipal, pool: DbPool, clock: Clock
+    budget_id: str,
+    principal: CurrentPrincipal,
+    pool: DbPool,
+    clock: Clock,
+    month: MonthQuery = None,
 ) -> Budget:
+    period = _read_month(month, clock)
     async with pool.connection() as conn:
-        row = await repo.get_budget(conn, principal.user_id, budget_id, Month.containing(clock()))
+        row = await repo.get_budget(conn, principal.user_id, budget_id, period)
     if row is None:
         raise budget_not_found()
     return Budget.from_row(row)

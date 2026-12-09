@@ -32,6 +32,7 @@ Request:
 | `Content-Type` | `application/json` on `POST` and `PATCH`. |
 | Cookies | Not used. The API ignores them. The session cookie is `httpOnly` and is never read by Python. |
 | Body fields | `category_id` (string), `limit_minor` (JSON integer, `1..=2147483647`). Unknown fields are rejected. |
+| Query | `month=YYYY-MM` on `GET /budgets` and `GET /budgets/{id}`, optional. The client always sends `currentLocalMonth()` from `src/lib/budget-month.ts` (spec Q1). |
 
 Response:
 
