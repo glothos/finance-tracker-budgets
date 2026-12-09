@@ -9,6 +9,7 @@ Two migration systems write to one database. The order is fixed.
 
 | System | Owner | Files | Bookkeeping |
 |---|---|---|---|
+| Procrastinate (queue) | Python (alert worker) | Shipped with the pinned `procrastinate` package | Procrastinate's own; **not** in `python_migrations`, no checksum |
 | Drizzle | TypeScript | `drizzle/*.sql`, `drizzle/meta/_journal.json`, generated from `src/db/schema.ts` | `drizzle.__drizzle_migrations` |
 | Budgets API SQL | Python | `backend/migrations/NNNN_*.sql`, applied by `backend/finance_backend/migrate.py` | `public.python_migrations` |
 | The order itself | Repository rule (CLAUDE.md). Whoever adds a migration on either side must check it against this file. | `migrate-all.sh` | — |
@@ -21,7 +22,13 @@ The order:
    `runMigrations` in `src/db/migrate.ts`).
 2. Python migrations (`uv run python -m finance_backend.migrate` from
    `backend/`).
-3. Only then may the Python API start.
+3. Procrastinate schema, as its own CLI step (`procrastinate schema --apply`
+   on a fresh database, its migration files on upgrade). Decided (spec G14).
+   It references no app table; nothing on either side may reference its
+   objects; drizzle-kit `push`/`pull` must not be pointed at them.
+4. Only then may the Python API and the alert worker start. In production
+   these run as one-off migration job → API service + separate worker
+   service, from the same Python image (spec Q25).
 
 Rules:
 

@@ -29,15 +29,16 @@ Types are the Postgres types as created by the Drizzle migrations.
 | `users` | `email` | `text` | **yes** | Recipient of the over-budget email. Null for legacy accounts. |
 | `users` | `email_verified_at` | `timestamptz` | yes | Only verified addresses are emailed. |
 | `users` | `session_version` | `integer` | no | Only if revocation checking is adopted (spec Q23). |
-| `users` | `deletion_requested_at` | `timestamptz` | yes | Only if emails are suppressed during the deletion grace period (spec Q11). |
+| `users` | `deletion_requested_at` | `timestamptz` | yes | Alert worker skips users in the deletion grace period (spec Q11, proposed). |
 | `categories` | `id` | `text`, primary key | no | Target of `budgets.category_id` FK. |
 | `categories` | `user_id` | `text` | no | Ownership check on create/reassign; scoping the tree walk. |
 | `categories` | `parent_id` | `text`, **no foreign key** | yes | Tree walk. May point at a missing row, another user's row, or form a cycle. |
-| `categories` | `name` | `text` | no | Only if the email names the category (spec Q14). |
+| `categories` | `name` | `text` | no | Named in the over-budget email (spec Q14). |
 | `transactions` | `user_id` | `text` | no | Scoping. |
 | `transactions` | `category_id` | `text` | yes | Null means uncategorized: never counted. |
 | `transactions` | `date` | `date` (no time, no zone) | no | Month window. |
 | `transactions` | `amount_minor` | `integer` | no | Negative = spending. Summed as `bigint`. |
+| `transactions` | `created_at` | `timestamptz`, default `now()` | **yes** (no `NOT NULL`) | Alert worker watermark: which users have new transactions since the last run (spec "Alert worker"). A NULL is invisible to the watermark (spec Q26). |
 
 Not read, on purpose:
 

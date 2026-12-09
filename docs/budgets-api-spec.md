@@ -19,8 +19,8 @@ Cross-boundary contracts are in [`contracts/`](contracts/README.md).
 **Implemented:** token verification, E1 (`GET /budgets`), E1b
 (`GET /budgets/{id}`), both with the optional `month` parameter, E2 (`POST /budgets`), E3 (`PATCH /budgets/{id}`) and
 E4 (`DELETE /budgets/{id}`), with spent amounts, the plan limit and problem
-documents. Not yet: E5 (export), E6/E7 (health), E8 and the over-budget
-email.
+documents. Not yet: E5 (export), E6/E7 (health) and the over-budget
+email (the [alert worker](#alert-worker); specified, not built).
 
 ## Contents
 
@@ -145,7 +145,7 @@ integer (`10.0`, `"10"` and `true` are rejected).
 | E5 | `GET` | `/export` | — | `200` `{ "budgets": [ExportBudget], "budget_alerts": [ExportAlert] }` (stored columns only, see *Compliance*) | `401 unauthorized` |
 | E6 | `GET` | `/health` | — | `200` `{ "status": "ok" }`. No auth, no database. Same shape as Node's `/health`. | — |
 | E7 | `GET` | `/health/ready` | — | `200` when the database answers and all Python migrations are applied; otherwise `503`. No auth. | `503 service_unavailable` |
-| E8 | *TBD* | *TBD* | *TBD* | Trigger for the over-budget check. Depends on [Q5](#q5); not specified yet. | — |
+| E8 | — | — | — | **Removed.** The over-budget check has no HTTP trigger; it runs in the [alert worker](#alert-worker) ([Q5](#q5), decided). | — |
 
 Notes:
 
@@ -329,9 +329,10 @@ delete can orphan several budgets.
   NOTHING`, and only the request that inserted the row sends the email.
   `period` is the first day of the month.
 - `sent_at` is set when the email is actually sent. If sending fails it stays
-  `NULL` and a retry may send it, without ever sending twice. The schema does
-  not yet support "without ever sending twice" for concurrent retries; see
-  [G3](#g3).
+  `NULL` and a retry may send it. Concurrent retries are kept apart by a row
+  lock ([G3](#g3) option a). One duplicate window remains: a crash after
+  SendGrid accepted the message and before `sent_at` is written
+  ([Q27](#q27)).
 - If a budget is removed and re-created in the same month, its alert history
   is gone and it can alert again.
 - Changing a budget's limit or category (E3) never deletes, rewrites or
@@ -345,13 +346,76 @@ delete can orphan several budgets.
 - No email is sent, and no `budget_alerts` row is claimed, when the user has
   no email address (`users.email` is nullable) or it is unverified
   (**proposed**, [Q10](#q10)).
-- "The over-budget check" below means one function that, for a given user and
-  clock, evaluates that user's budgets and claims/sends alerts. *When* it is
-  called (on read, after a transaction write, or periodically) and *who*
-  sends the email are still open ([Q5](#q5),
-  [contracts/email.md](contracts/email.md)). The scenarios test the function,
-  so they hold whichever trigger is chosen.
-- Logs carry ids and counts only, never amounts or descriptions.
+- "The over-budget check" below means one function that, for a given clock,
+  evaluates budgets and claims/sends alerts. It runs only in the
+  [alert worker](#alert-worker), never on an API request ([Q5](#q5),
+  decided). The R27–R32 scenarios call the function directly with a fake
+  sender.
+- Logs carry ids and counts only, never amounts, descriptions or addresses.
+
+### Alert worker
+
+*(Decided unless marked **proposed**.)* Start small: no message broker, no
+per-transaction trigger, no Node → Python call. Everything runs on the
+existing Postgres.
+
+- **Runner:** [Procrastinate](https://procrastinate.readthedocs.io/) (a
+  Postgres-backed task queue) in a separate worker process/service (not inside the API) from the same
+  `backend/` package and image ([Q25](#q25)). One periodic task, `check_over_budget`, runs **every
+  60 seconds** (cron `* * * * *`). It takes no arguments, so the queue
+  tables never hold user data.
+- **One run at a time:** the task uses a Procrastinate `lock`/`queueing_lock`
+  so a slow run is never overlapped by the next tick, and several worker
+  processes still give one run per tick (**proposed** mechanism).
+- **What a run reads — skip as much as possible:**
+  1. **Only the current UTC month** (`period` = first day, from the injected
+     clock). Past and future months are never checked ([Q6](#q6)).
+  2. **Skip already-alerted budgets:** anti-join on
+     `budget_alerts (budget_id, period)` (its primary key) for the current
+     period. A budget alerted this month is never re-evaluated.
+  3. **Skip what cannot alert:** orphans (`category_id IS NULL`), users with
+     no verified email (C32), users in the deletion grace period
+     (`deletion_requested_at IS NOT NULL`, **proposed**, [Q11](#q11)).
+  4. **Month range on transactions:** spending is summed only over
+     `date >= period AND date < next period`, so
+     `transactions_user_date_idx (user_id, date)` serves the scan and no
+     other month's rows are fetched.
+  5. **Watermark:** only budgets with a possible change since the last
+     successful run are evaluated (see below).
+- **Watermark** (`last_run_at`): one value, stored in a Python-owned table
+  (proposed name `budget_alert_runs`, see [G13](#g13)). A run:
+  1. reads `last_run_at` and its own start time `run_at` (injected clock);
+  2. evaluates the budgets whose user has a transaction with
+     `transactions.created_at > last_run_at`, or whose
+     `budgets.created_at`/`updated_at > last_run_at` (new budget, lowered
+     limit, reassigned category), within the filters above;
+  3. on success sets `last_run_at = run_at` (start time, not end time, so rows
+     written during the run are seen by the next one). A failed run leaves
+     it unchanged, so the next run re-covers the window.
+  4. The first run of a new month (no watermark row for it, or
+     `last_run_at` before the period start) evaluates every candidate budget
+     once, because the window moved.
+  5. When there is no watermark row yet, the run evaluates every candidate
+     budget.
+  Known blind spots of the watermark are accepted for v1 ([Q26](#q26)).
+- **Claim, then send** (unchanged order, [contracts/email.md](contracts/email.md)):
+  `INSERT ... ON CONFLICT DO NOTHING` into `budget_alerts`, then send only
+  for rows this run inserted, then set `sent_at`.
+- **Retries:** each run also picks current-period rows with `sent_at IS NULL`
+  using `SELECT ... FOR UPDATE SKIP LOCKED` and retries them (G3 option a).
+  Rows from past periods are never retried.
+- **Sender:** the worker sends the email itself through **SendGrid**
+  (v3 Mail Send API) ([Q21](#q21), decided). The From address comes from an
+  environment variable (proposed names `SENDGRID_API_KEY` and
+  `ALERT_EMAIL_FROM`, [contracts/shared-config.md](contracts/shared-config.md)).
+  Development and tests use a non-sending mode (console / fake sender); a
+  real send requires both variables. English only ([Q14](#q14)).
+- **Failure handling:** a send failure leaves `sent_at` NULL and does not
+  fail the run; a database error fails the run (watermark not advanced) and
+  Procrastinate logs it. The API keeps serving if the worker is down; only
+  emails are delayed.
+- **Latency:** an email arrives up to about 60 s (plus send time) after the
+  transaction that caused it is written.
 
 ## Compliance
 
@@ -415,6 +479,9 @@ client gets a specific error, and the database is the backstop.
 | C33 | Errors are problem details carrying `error` and `code`. | API (exception handlers) | Applies to every non-2xx response, including framework-generated ones. |
 | C35 | Changing a budget never resets its alerts: one email per budget per month still holds. | API (E3 never writes `budget_alerts`); DB primary key (C27) as backstop | Not an error. Existing alert rows, sent or not, are unchanged. |
 | C34 | The tables this API reads but does not own have the columns and types it relies on. | Contract test against the real schema ([contracts/python-to-ts-owned-tables.md](contracts/python-to-ts-owned-tables.md)) | A drift fails the contract test in development. At runtime it would be `500`. |
+| C36 | The alert worker checks only the current UTC period, skips budgets already alerted for it, and reads transactions only inside that month's date range. | Worker (SQL with bound period boundaries; `budget_alerts` PK anti-join) | Not client-visible. Past months never alert. |
+| C37 | The watermark only moves forward, and only after a successful run, to that run's start time. | Worker | A failed run leaves it unchanged; the next run re-covers the window. |
+| C38 | At most one alert-check run at a time. | Worker (Procrastinate lock) | An overlapping tick is skipped or waits; never two concurrent runs. |
 
 ## Requirements and scenarios
 
@@ -744,6 +811,49 @@ a fixed injected clock, and tokens minted by a test helper. "User A" and
 - AND WHEN the user's email is later set and verified in the same month and
   the check runs
 - THEN one email is sent.
+- Note: the check function satisfies this when it evaluates the budget. The
+  worker's watermark does not see a verification, and [Q26](#q26) accepts
+  that, so in production the email follows only if a later transaction or
+  budget change for that user happens in the same month.
+
+### Alert worker
+
+**R35 (C36) — Only the current month, only unalerted budgets.**
+`test_worker_checks_only_current_month_and_skips_alerted_budgets`
+- GIVEN the clock is `2027-01-15`, budget X over in January with an alert
+  row already claimed, budget Y over only in December, budget Z over in
+  January with no alert
+- WHEN the worker runs
+- THEN only Z gets a new `budget_alerts` row and one email
+- AND X and Y get no row and no email.
+
+**R36 (C37) — The watermark limits the work and survives failures.**
+`test_worker_watermark_advances_only_after_success`
+- GIVEN a successful run at T1 and no change since
+- WHEN the worker runs at T2
+- THEN no budget is evaluated and `last_run_at` is T2
+- AND GIVEN a transaction created after T2 puts a budget over
+- WHEN the run at T3 fails before finishing
+- THEN `last_run_at` stays T2 and the run at T4 claims and sends the alert.
+
+**R37 (C37) — A new month is checked in full.**
+`test_first_run_of_a_month_evaluates_every_budget`
+- GIVEN a budget over in February from transactions created in January
+  (future-dated) and a watermark from January
+- WHEN the first run in February happens
+- THEN the budget is evaluated and alerts once.
+
+**R38 (C38) — Runs do not overlap.**
+`test_concurrent_worker_runs_send_one_email`
+- GIVEN two worker runs started at the same time
+- THEN exactly one email is sent per over-budget budget.
+
+**R39 — SendGrid sender.**
+`test_sendgrid_sender_uses_from_env_and_never_sends_in_test_mode`
+- WHEN an alert is sent in SendGrid mode
+- THEN the request has the From address from `ALERT_EMAIL_FROM` and the
+  user's verified address as recipient, with no amount in the subject
+- AND in test/console mode no HTTP request is made.
 
 ### Cross-cutting
 
@@ -775,9 +885,9 @@ migration is created by this spec.
 
 | ID | Gap | Impact | Options |
 |---|---|---|---|
-| <a id="g1"></a>G1 | `budget_alerts.spent_minor` is `integer`, but the value written to it is a `SUM` of `integer` rows, which is `bigint`. | A user with more than 21,474,836.47 of spending in a budgeted tree in one month makes the alert insert fail with "integer out of range": no alert, and a `500` if not caught. | Make the column `bigint` in a Python-owned migration (no cross-boundary dependency). |
+| <a id="g1"></a>G1 | `budget_alerts.spent_minor` is `integer`, but the value written to it is a `SUM` of `integer` rows, which is `bigint`. | A user with more than 21,474,836.47 of spending in a budgeted tree in one month makes the alert insert fail with "integer out of range": no alert, and a `500` if not caught. | Make the column `bigint` in a Python-owned migration (no cross-boundary dependency). **Must land before the alert worker**, or one large user fails the whole run and the watermark stalls. |
 | <a id="g2"></a>G2 | Nothing in the database ties `budgets.category_id` to a category of the same `user_id`. The FK checks only `categories.id`. | Ownership (C7) rests entirely on API code. A bug there links a budget to another user's category and leaks that user's spending total. | (a) API-only, covered by R7 — **proposed**. (b) Composite FK `(user_id, category_id) → categories (user_id, id)`: needs a unique constraint on a Drizzle-owned table, which is a cross-boundary dependency and needs explicit confirmation. |
-| <a id="g3"></a>G3 | `budget_alerts` has no claim/attempt state for sending: only `sent_at`. | "A retry may send it, without ever sending twice" cannot be guaranteed when two retries run at once; both see `sent_at IS NULL`. There is also no record of failed attempts. | (a) Retry holds `SELECT ... FOR UPDATE SKIP LOCKED` on the row across the send (no schema change; holds a transaction open during an HTTP call). (b) Add `claimed_at` / `attempts` / `last_error`. |
+| <a id="g3"></a>G3 | `budget_alerts` has no claim/attempt state for sending: only `sent_at`. | "A retry may send it, without ever sending twice" cannot be guaranteed when two retries run at once; both see `sent_at IS NULL`. There is also no record of failed attempts. | **Chosen: (a)** for v1. Retry holds `SELECT ... FOR UPDATE SKIP LOCKED` on the row across the send (no schema change; holds a transaction open during the SendGrid call). (b) Add `claimed_at` / `attempts` / `last_error` later if needed. |
 | <a id="g4"></a>G4 | No timezone anywhere: `users` has no timezone column (and is Drizzle-owned). | The server cannot know a user's local month. Per-user months on the server (e.g. for alerts) would need a Drizzle migration. | **Decided** ([Q1](#q1)): the client sends its local month on reads; the server default and alerts use UTC. |
 | <a id="g5"></a>G5 | `budgets` has no currency; `accounts.currency` is per account (default `PLN`) and transactions inherit it. | A category with spending from accounts in two currencies is summed as if it were one. `limit_minor` has no stated currency. The existing dashboard has the same behavior. | Accept for v1 and document ([Q8](#q8)), or add a currency column and filter by it. |
 | <a id="g6"></a>G6 | No stored locale for a user (Paraglide locale comes from the URL). | The over-budget email is sent outside a request, so there is no locale to pick. | English only for v1 ([Q14](#q14)). |
@@ -787,6 +897,9 @@ migration is created by this spec.
 | G10 | The free-plan limit is not in the database. | By design (ADR 0002 §7). Only the advisory lock stops concurrent creates (C14). | None needed; R16 covers it. |
 | G11 | `categories.parent_id` has no foreign key and no cycle protection (Drizzle-owned). | The recursive CTE must scope by `user_id` at every level and tolerate cycles and dangling parents (C24). | Handle in the query — **proposed**. Changing the column is a Drizzle-side decision. |
 | G12 | `budget_alerts` has no `user_id`. | Export and any per-user alert query must join through `budgets`. Alert history of a removed budget is gone, so it is not in a later export. | Accept. |
+| <a id="g13"></a>G13 | No place to store the worker watermark. | The alert worker cannot skip unchanged budgets. | New Python-owned table, e.g. `budget_alert_runs (id boolean PRIMARY KEY DEFAULT true CHECK (id), last_run_at timestamptz NOT NULL)`: one row, no foreign keys. **Decided (confirmed 2026-12-09):** two isolated files, `0002_*.sql` = G1 (`spent_minor` → `bigint`), `0003_*.sql` = this table. No foreign keys, no Drizzle-owned objects; only ordering after `0001`. Not created yet. |
+| <a id="g14"></a>G14 | Procrastinate needs its own schema (`procrastinate_jobs`, `procrastinate_periodic_defers`, functions, types) in the same database. | A third migration source next to Drizzle and the Python runner. | **Dependency to confirm before applying:** it must run after Drizzle (fixed order); it does not reference app tables; Drizzle must never touch its objects (drizzle-kit `push`/introspection would see them); upgrading Procrastinate brings its own migration files. **Decided:** a separate CLI step after the Python runner (`procrastinate schema --apply`, then its own migration files on upgrade); not tracked in `python_migrations`, no checksum. Not idempotent: the deploy must apply it only on a fresh schema. Pin the package version. See [contracts/migration-order.md](contracts/migration-order.md). |
+| G15 | `transactions` has `created_at` but no `updated_at`; `categories` has neither. | The watermark cannot see edited transactions (amount, date, category) or moved categories ([Q26](#q26)). | **Decided:** accept for v1 ([Q26](#q26)). |
 
 Things checked and found sufficient: the `(user_id, category_id)` unique
 index also serves "list by user"; `transactions_user_date_idx` serves the
@@ -805,13 +918,13 @@ default this spec is written against.
 | <a id="q2"></a>Q2 | **Subcategories.** "A budget on a parent category includes spending in its subcategories" — may a parent and its child both have a budget? Is the child's spending then counted in both? All depths, or one level? Does the parent's own direct spending count? | Both may have budgets; they are independent, so the child's spending shows in both. All depths. Parent's direct spending counts. |
 | Q3 | **Moving a category.** If a category is moved under another parent mid-month, does its spending this month move with it? | Yes. Spent is computed on read from the current tree; there is no history of the tree. |
 | Q4 | **Deleted categories.** Remove the budget with the category, or keep it? When transactions are reassigned to another category during the delete, their spending moves to that category's budget and can push it over. Should the category-delete dialog (existing Node UI) warn that a budget is attached? | Keep as an orphan (ADR 0002). Reassigned spending counts toward the target's budget and can alert. No change to the existing delete dialog. |
-| <a id="q5"></a>Q5 | **When does "goes over" get detected?** Transactions are written by Node (manual entry, CSV import, receipt scan), which the Python API does not see. On budget read, after each transaction write (Node calls Python), or a periodic sweep? | Undecided. The scenarios test the check itself, not its trigger. E8 is reserved for it. |
+| <a id="q5"></a>Q5 | **When does "goes over" get detected?** Transactions are written by Node (manual entry, CSV import, receipt scan), which the Python API does not see. On budget read, after each transaction write (Node calls Python), or a periodic sweep? | **Decided:** a periodic sweep. A Procrastinate worker runs the check every 60 s over the current UTC month, skipping alerted budgets and using a `last_run_at` watermark ([Alert worker](#alert-worker)). No HTTP trigger; E8 removed. |
 | <a id="q6"></a>Q6 | **Backdated and imported transactions.** Importing last month's statement can put last month over. Email for a past month? | No. Only the current period alerts. |
 | Q7 | **Limit changed mid-month.** Does the new limit apply to the whole current month? If it is lowered below what is already spent, is that "going over" (email)? If an alert was already sent and the limit is raised and exceeded again, is there a second email? | Applies immediately to the whole month. Lowering below spent counts as going over. No second email in the same month (C27); the alert row keeps the limit it fired at (C29). |
 | <a id="q8"></a>Q8 | **Currency.** A budget has one limit, but accounts can have different currencies. | Amounts are summed as stored, as the dashboard does today (G5). |
 | Q9 | **Budget created already over.** A new budget whose category already exceeds the limit this month: email immediately? | Yes, at the next check; it is over. |
 | <a id="q10"></a>Q10 | **No email address.** `users.email` is nullable (legacy accounts) and may be unverified. | No email and no alert row; if the address is verified later in the month, the alert is sent then (R32). |
-| <a id="q11"></a>Q11 | **Accounts pending deletion.** During the grace period the user can still sign in. Do they still get over-budget emails? | Undecided. Suggest suppressing them. |
+| <a id="q11"></a>Q11 | **Accounts pending deletion.** During the grace period the user can still sign in. Do they still get over-budget emails? | **Proposed:** suppress them (the worker skips users with `deletion_requested_at` set). |
 | <a id="q12"></a>Q12 | **Downgrade from Pro with more than 3 budgets.** Keep all, hide some, or force a choice? | Keep all; block only creating (same as the account limit). ADR 0002 marks this as not decided. |
 | Q13 | **Future-dated transactions** in the current month. | Counted; the window is the whole calendar month. |
 | <a id="q14"></a>Q14 | **Email content and language.** May the email contain amounts and the category name? Which language (G6)? | Amounts and category name allowed in the email (not in logs). English. |
@@ -827,8 +940,17 @@ default this spec is written against.
 |---|---|---|
 | Q20 | **Token format and lifecycle** (ADR 0002). | **Decided:** see [Token](#token) and [contracts/ts-to-python-token.md](contracts/ts-to-python-token.md). |
 | <a id="q15"></a>Q15 | **Where the browser reaches the API.** The app's CSP is `connect-src 'self' ws: wss:` (`src/lib/http-security.ts`), so a browser call to a second origin is blocked today. | Same origin under `/budgets-api/` via a reverse proxy; see [contracts/browser-to-python-api.md](contracts/browser-to-python-api.md). |
-| Q21 | **Who sends the email** (ADR 0002). In `TEST_MODE`, emails are captured in the Node process's memory, so an email sent by Python directly is invisible to the E2E suite. | Undecided; see [contracts/email.md](contracts/email.md). |
+| <a id="q21"></a>Q21 | **Who sends the email** (ADR 0002). In `TEST_MODE`, emails are captured in the Node process's memory, so an email sent by Python directly is invisible to the E2E suite. | **Decided:** Python (the alert worker) sends through SendGrid, From address from an env variable ([contracts/email.md](contracts/email.md)). Consequence: the E2E suite's `/test-emails` cannot see these emails (Q24). |
 | Q22 | **Env variable name for the free limit** (ADR 0002). | `BILLING_FREE_MAX_BUDGETS`, on the Node side (the limit travels in the token). |
 | Q23 | **Session revocation.** Check `users.session_version` on each request, or accept the delay up to token expiry (ADR 0002 consequence)? | **Decided:** checked on every request through the token's `sv` claim (C3, R3b). |
 | Q24 | **Test database and how E2E reaches the Python API** (ADR 0001). `TEST_MODE` still uses in-memory PGlite, which has no `budgets` tables. | Undecided. Blocks R20's Node-side counterpart and all E2E coverage. |
-| Q25 | **Deployment.** The `Dockerfile` and CI build only the Node app; nothing runs the Python migrations or the API in production or CI. | Undecided; see [contracts/migration-order.md](contracts/migration-order.md). |
+| <a id="q25"></a>Q25 | **Deployment.** The `Dockerfile` and CI build only the Node app; nothing runs the Python migrations or the API in production or CI. | **Decided:** one Python image, three roles: a one-off migration job (Drizzle → Python runner → Procrastinate schema), the API service, and a **separate** `procrastinate worker` service. Dockerfile/CI changes not designed yet. See [contracts/migration-order.md](contracts/migration-order.md). |
+
+### From the alert worker decision
+
+| ID | Question | Default in this spec |
+|---|---|---|
+| <a id="q26"></a>Q26 | **Watermark blind spots.** The watermark sees new transactions (`transactions.created_at`) and budget changes (`budgets.created_at`/`updated_at`). It does not see: an edited transaction (amount, date or category changed), a category moved under a budgeted parent, a transaction with `created_at` NULL, or a user who verifies their email mid-month (R32). Those can put a budget over without any email. | **Decided:** accept for v1. Only the first run of each month evaluates every budget (R37). These cases send no email for that month; a known gap against TASK.md. Revisit with an hourly sweep or Drizzle `updated_at` columns if it matters. |
+| <a id="q27"></a>Q27 | **Duplicate on crash.** SendGrid's Mail Send API has no idempotency key, so a crash after SendGrid accepted the message and before `sent_at` is written makes the retry send a second email. | **Proposed:** accept (rare). Log the claim key with each send. |
+| Q29 | **Env variable names.** | **Proposed:** `SENDGRID_API_KEY`, `ALERT_EMAIL_FROM` (Python only), plus a mode switch (`ALERT_EMAIL_PROVIDER=sendgrid\|console`, default `console`). Should the From address be the same as Node's `EMAIL_FROM`? |
+| Q30 | **Worker in development and CI.** Who starts the worker locally, and does Playwright start it? | Undecided. Blocks the E2E email test (with Q24). |
