@@ -4,9 +4,9 @@ Settings that both processes must agree on, plus constants that are duplicated
 in both codebases. Two processes with separate config loaders means a value
 can be right on one side and wrong on the other with no error.
 
-- **Exists today:** `DATABASE_URL` (read by both).
-- **Proposed:** every other variable name below. ADR 0002 says the free-limit
-  variable name and the signing key distribution are "to be chosen".
+- **Exists today:** `DATABASE_URL` and `BUDGETS_TOKEN_SECRET` (read by
+  both), `BILLING_FREE_MAX_BUDGETS` (Node only).
+- **Proposed:** every other variable name below.
 
 ## Owner
 
@@ -14,9 +14,9 @@ can be right on one side and wrong on the other with no error.
 |---|---|---|
 | `src/server/env.ts` (`validateEnv`) | TypeScript | `process.env`, after `dotenv` loads `.env.local` then `.env`. Validated once at startup; production fails closed. |
 | `drizzle.config.ts` | TypeScript | Same dotenv files; `DATABASE_URL` only. |
-| `backend/finance_backend/migrate.py` (`load_database_url`) | Python | Environment, else a hand-written parser over repo-root `.env.local` then `.env`. `DATABASE_URL` only. |
-| Python API settings | Python | Does not exist yet. Must follow the same precedence. |
-| `.env.example` | Shared | The one place every variable is documented. |
+| `backend/finance_backend/settings.py` (`Settings`, `DatabaseSettings`) | Python | pydantic-settings: the process environment, then `backend/.env` by absolute path. Environment variables override the file. Never reads the repo-root `.env.local` or `.env`. The API validates `Settings` once at startup and refuses to start on a missing or invalid value; `migrate.py` validates only `DatabaseSettings` (`DATABASE_URL`). |
+| `.env.example` | TypeScript | Every variable the Node app reads. |
+| `backend/.env.example` | Python | Every variable the Budgets API reads, with example values. |
 
 ## Fields
 
@@ -24,26 +24,25 @@ can be right on one side and wrong on the other with no error.
 
 | Variable | Node use | Python use | Rule |
 |---|---|---|---|
-| `DATABASE_URL` | Pool in `src/db/index.ts`; drizzle-kit | Migration runner; API pool | Must be the same database. Must start with `postgres` (both sides check this). Ignored by Node when `TEST_MODE=1`. |
-| `BUDGETS_TOKEN_SECRET` *(proposed)* | Signs the token | Verifies the token | Identical value on both sides. At least 32 characters. Must differ from `SESSION_SECRET`. Required in production on both sides. |
+| `DATABASE_URL` | Pool in `src/db/index.ts`; drizzle-kit. Set in the repo-root `.env.local`. | Migration runner; API. Set in `backend/.env` (or the environment). | Must be the same database in both files. Must start with `postgres` (Python accepts `postgres://` and `postgresql://`). Ignored by Node when `TEST_MODE=1`. |
+| `BUDGETS_TOKEN_SECRET` | Signs the token. Set in the repo-root `.env.local`; when unset outside production, Node uses `DEV_BUDGETS_TOKEN_SECRET` (`src/server/env.ts`). | Verifies the token. Set in `backend/.env` (or the environment). | **The value in `backend/.env` must equal the value in the repo-root `.env.local`** (or Node's dev fallback when `.env.local` does not set it; `backend/.env.example` ships that value). At least 32 characters on both sides. Node also requires it to differ from `SESSION_SECRET` and refuses to boot in production without it; Python always requires it. Neither side can check the other's value. |
 | `TEST_MODE` | Switches to PGlite, test email capture, test-only routes | *Undefined.* | Python must never run tests against the dev database (ADR 0001: separate test database, `TEST_DATABASE_URL` or similar, refuse to start if equal to `DATABASE_URL`). Not designed yet (spec Q24). |
 
 ### Variables read by one side that the other depends on
 
 | Variable | Read by | The other side depends on it because |
 |---|---|---|
-| `BUDGETS_FREE_MAX_BUDGETS` *(proposed; default `3`, positive integer)* | Python | The UI shows the number in the upsell. It gets it from the API (`max_budgets`, and `limit` in the `budget_limit_reached` error), never from its own config. Named after `BILLING_FREE_MAX_ACCOUNTS`. |
+| `BILLING_FREE_MAX_BUDGETS` (default `3`, positive integer) | Node (`env.billing.freeMaxBudgets` → `Entitlements.maxBudgets`) | Python enforces the number, received as the token's `maxBudgets` claim. Python has no limit setting of its own. |
 | `BUDGETS_API_URL` *(proposed)* | Node | Server-to-server base URL for the GDPR export call. Not needed by the browser if the API is same-origin. |
 | `APP_BASE_URL` | Node (email links, required in production) | Python needs the same value if it builds links in the over-budget email, or for CORS if the API is on a separate origin. |
 | `EMAIL_PROVIDER`, `RESEND_API_KEY`, `EMAIL_FROM` | Node | Only if Python sends email itself ([email.md](email.md)). Then both must use the same sender identity. |
-| `BILLING_FREE_MAX_ACCOUNTS`, Stripe variables | Node | Not shared. Listed to make clear that Python does not read them; the plan arrives in the token. |
+| `BILLING_FREE_MAX_ACCOUNTS`, Stripe variables | Node | Not shared. Listed to make clear that Python does not read them; only the resolved budget limit arrives in the token. |
 
 ### Constants duplicated in code
 
 | Constant | TypeScript | Python | Rule |
 |---|---|---|---|
-| Plan values | `Plan = "free" \| "pro"` (`billing.server.ts`); Postgres enum `subscription_plan` | Accepted `plan` claim values | Same set. A new tier must be added on both sides; until then Python rejects its tokens ([ts-to-python-token.md](ts-to-python-token.md)). |
-| Token `iss` / `aud` / lifetime | Issuer | Verifier | `finance-tracker-web` / `budgets-api` / 300 s. |
+| Token `iss` / `aud` / lifetime / claim set | `src/server/budgets-token.server.ts` | `finance_backend/auth.py` | `finance-tracker-web` / `budgets-api` / 300 s / exactly `iss aud sub maxBudgets sv iat exp`. Pinned by `docs/contracts/fixtures/budgets-token.json` ([ts-to-python-token.md](ts-to-python-token.md)). |
 | API path prefix | Client base path | Router prefix | `/budgets-api/v1`. |
 | Error codes | Paraglide message per code | Code emitted per error | Every code in the spec's error table has a message. |
 | Money unit | Integer minor units (`src/lib/money`) | Integer minor units | No floats, no conversion. |
@@ -59,14 +58,13 @@ can be right on one side and wrong on the other with no error.
 
 | Violation | Result |
 |---|---|
-| `BUDGETS_TOKEN_SECRET` differs between the processes | Every budgets request is `401`. The rest of the app works. No startup error on either side, because neither can see the other's value. |
-| `BUDGETS_TOKEN_SECRET` unset or weak in production | Both sides refuse to boot (proposed, same policy as `SESSION_SECRET`). In development both fall back to one documented dev value so the feature works without setup. |
+| `BUDGETS_TOKEN_SECRET` in `backend/.env` differs from the repo-root `.env.local` (or from Node's dev fallback) | Every budgets request is `401`. The rest of the app works. No startup error on either side, because neither can see the other's value. |
+| `BUDGETS_TOKEN_SECRET` unset or shorter than 32 characters | Node: refuses to boot in production; in development falls back to `DEV_BUDGETS_TOKEN_SECRET`. Python: refuses to start in every environment (no fallback); copying `backend/.env.example` gives the dev value. |
 | `DATABASE_URL` differs between the processes | Budgets are written to a different database than the app reads. Foreign keys reject budgets for users that do not exist there, so it shows up as `401` for every user (the token's user is not found). |
-| `DATABASE_URL` set in `.env.local` with quoting or `export` syntax that `dotenv` accepts but the Python parser does not | Python connects elsewhere or fails with "DATABASE_URL is not set". The Python parser handles `KEY=value` with optional quotes only. |
-| `BUDGETS_FREE_MAX_BUDGETS` is not a positive integer | Python refuses to start (same policy as `BILLING_FREE_MAX_ACCOUNTS` in `env.ts`). |
-| The UI hardcodes `3` | It shows the wrong number when the variable changes. The number must come from the API. |
-| A plan tier is added on the TS side only | That tier's users get `401` from the Budgets API until Python is updated. |
-| A variable is added to one loader and not to `.env.example` | Nothing fails; the next person cannot discover it. |
+| `DATABASE_URL` set only in the repo-root `.env.local` | Python refuses to start: it does not read that file. Set it in `backend/.env` too. |
+| `BILLING_FREE_MAX_BUDGETS` is not a positive integer | Node refuses to start (same policy as `BILLING_FREE_MAX_ACCOUNTS`). |
+| The UI hardcodes `3` | It shows the wrong number when the variable changes. The number must come from `Entitlements` or the API (`max_budgets`, `limit`). |
+| A variable is added to a loader and not to its `.env.example` (`.env.example` for Node, `backend/.env.example` for Python) | Nothing fails; the next person cannot discover it. |
 | The database session timezone is used for month boundaries | Around the 1st, budgets show the previous or next month's spending for several hours, and alerts are filed under the wrong `period`. Not an error anywhere. |
 
 ## Tests
@@ -74,9 +72,10 @@ can be right on one side and wrong on the other with no error.
 | Test | Side | State |
 |---|---|---|
 | `tests/env.test.ts` — existing cases for `SESSION_SECRET`, email and billing config | TS (Vitest) | exists |
-| `tests/env.test.ts` — new cases: `BUDGETS_TOKEN_SECRET` required and strong in production, differs from `SESSION_SECRET`; `BUDGETS_API_URL` parsed | TS (Vitest) | planned |
-| `backend/tests/test_settings.py` — token secret required in production; `BUDGETS_FREE_MAX_BUDGETS` default 3, rejects `0`, `-1`, `abc`; `DATABASE_URL` precedence environment → `.env.local` → `.env` | Python | planned |
-| Cross-language token fixture ([ts-to-python-token.md](ts-to-python-token.md)) — proves both sides derive the same signature from the same secret | Both | planned |
+| `tests/env.test.ts` — `BUDGETS_TOKEN_SECRET` required and strong in production, differs from `SESSION_SECRET`, dev fallback; `BILLING_FREE_MAX_BUDGETS` default 3, rejects `0`, `-1`, `1.5`, `abc` | TS (Vitest) | exists |
+| `tests/env.test.ts` — `BUDGETS_API_URL` parsed | TS (Vitest) | planned |
+| `backend/tests/test_settings.py` — `backend/.env` by absolute path; environment overrides the file; secret required and `>= 32` characters; `DATABASE_URL` must be postgres; values never echoed in errors; app refuses to start on invalid settings | Python | exists |
+| Cross-language token fixture ([ts-to-python-token.md](ts-to-python-token.md)) — proves both sides derive the same signature from the same secret | Both | exists (`tests/budgets-token.test.ts`, `backend/tests/test_auth_token.py`) |
 | `backend/tests/test_budgets_api.py::test_spent_covers_only_current_month` (spec R23), run with the database session `TimeZone` set to a non-UTC zone and the clock near a month boundary | Python | planned |
-| `tests/env-example.test.ts` — every variable named in `src/server/env.ts` and in the Python settings module appears in `.env.example` | TS (Vitest) | planned |
+| `tests/env-example.test.ts` — every variable named in `src/server/env.ts` appears in `.env.example`, and every field of the Python `Settings` appears in `backend/.env.example` | TS (Vitest) | planned |
 | `tests/e2e/budgets.spec.ts` — the limit shown in the upsell equals the `limit` in the API's error | E2E | blocked (spec Q24) |

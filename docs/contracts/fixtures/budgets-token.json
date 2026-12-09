@@ -1,0 +1,19 @@
+{
+  "_comment": "Shared TS/Python fixture (docs/contracts/ts-to-python-token.md). Header and claims are serialized as compact JSON with keys in the order shown, no whitespace. The TS issuer must produce `token` exactly from `secret`, `now` and `claims`; the Python verifier must accept it at `now`.",
+  "secret": "fixture-secret-do-not-use-in-production-0123456789",
+  "now": 1767225600,
+  "header": {
+    "alg": "HS256",
+    "typ": "JWT"
+  },
+  "claims": {
+    "iss": "finance-tracker-web",
+    "aud": "budgets-api",
+    "sub": "5f0c7c6e-3b0a-4d3e-9a51-6c1f0f8e2b17",
+    "maxBudgets": 3,
+    "sv": 2,
+    "iat": 1767225600,
+    "exp": 1767225900
+  },
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJmaW5hbmNlLXRyYWNrZXItd2ViIiwiYXVkIjoiYnVkZ2V0cy1hcGkiLCJzdWIiOiI1ZjBjN2M2ZS0zYjBhLTRkM2UtOWE1MS02YzFmMGY4ZTJiMTciLCJtYXhCdWRnZXRzIjozLCJzdiI6MiwiaWF0IjoxNzY3MjI1NjAwLCJleHAiOjE3NjcyMjU5MDB9.sylBo27yTh0qbyniNXr87lsnXyZzmwqqqev2Z_fCJiI"
+}

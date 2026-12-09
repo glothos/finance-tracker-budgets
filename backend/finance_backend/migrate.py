@@ -15,14 +15,15 @@ error (add a new migration instead).
 from __future__ import annotations
 
 import hashlib
-import os
 import sys
 from pathlib import Path
 
 import psycopg
+from pydantic import ValidationError
+
+from finance_backend.settings import DatabaseSettings
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
-REPO_ROOT = MIGRATIONS_DIR.parent.parent
 
 # Tables owned by Drizzle that Python migrations may reference.
 REQUIRED_DRIZZLE_TABLES = ("users", "categories")
@@ -32,27 +33,12 @@ ADVISORY_LOCK_KEY = 7_204_001
 
 
 def load_database_url() -> str:
-    """DATABASE_URL from the environment, else from the repo's .env.local/.env."""
-    url = os.environ.get("DATABASE_URL")
-    if not url:
-        for name in (".env.local", ".env"):
-            path = REPO_ROOT / name
-            if not path.is_file():
-                continue
-            for line in path.read_text().splitlines():
-                key, sep, value = line.partition("=")
-                if sep and key.strip() == "DATABASE_URL":
-                    url = value.strip().strip("\"'")
-                    break
-            if url:
-                break
-    if not url:
-        raise SystemExit(
-            "DATABASE_URL is not set (environment, .env.local or .env)."
-        )
-    if not url.startswith("postgres"):
-        raise SystemExit("DATABASE_URL must be a postgres:// connection string.")
-    return url
+    """DATABASE_URL from the process environment, else backend/.env
+    (finance_backend.settings). Exits with a readable message if invalid."""
+    try:
+        return DatabaseSettings().database_url
+    except ValidationError as exc:
+        raise SystemExit(f"Invalid backend settings (environment or backend/.env):\n{exc}") from None
 
 
 def discover() -> list[Path]:

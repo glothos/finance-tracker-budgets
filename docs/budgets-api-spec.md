@@ -23,17 +23,18 @@ runner and the migration.
 
 1. [General rules](#general-rules)
 2. [Budget](#budget)
-3. [Endpoints](#endpoints)
-4. [Errors](#errors)
-5. [Spent amount](#spent-amount)
-6. [Orphaned budgets](#orphaned-budgets)
-7. [Plan limit](#plan-limit)
-8. [Over-budget email](#over-budget-email)
-9. [Compliance](#compliance)
-10. [Constraints](#constraints)
-11. [Requirements and scenarios](#requirements-and-scenarios)
-12. [Schema gaps](#schema-gaps)
-13. [Open questions](#open-questions)
+3. [Token](#token)
+4. [Endpoints](#endpoints)
+5. [Errors](#errors)
+6. [Spent amount](#spent-amount)
+7. [Orphaned budgets](#orphaned-budgets)
+8. [Plan limit](#plan-limit)
+9. [Over-budget email](#over-budget-email)
+10. [Compliance](#compliance)
+11. [Constraints](#constraints)
+12. [Requirements and scenarios](#requirements-and-scenarios)
+13. [Schema gaps](#schema-gaps)
+14. [Open questions](#open-questions)
 
 ## General rules
 
@@ -41,9 +42,10 @@ runner and the migration.
   A user can never read or change another user's budget. *(Decided, ADR 0002
   §2.)*
 - Money is integer minor units (grosze/cents), never floats. *(Decided.)*
-- The user id and plan (`free` | `pro`) come from the signed token (ADR 0002
-  §6, §7). Token fields and transport are **proposed** in
-  [contracts/ts-to-python-token.md](contracts/ts-to-python-token.md).
+- The user id and the budget limit come from the signed token (ADR 0002 §6,
+  §7). The API never sees a plan name. *(Decided.)* Full rules in
+  [contracts/ts-to-python-token.md](contracts/ts-to-python-token.md);
+  summary under [Token](#token).
 - "This month" is a calendar month over `transactions.date`. Nothing is stored
   for the reset: a new month starts at zero because the window moves.
   *(Decided.)* The timezone that decides which month is "current" is
@@ -69,6 +71,50 @@ runner and the migration.
 `spent_minor`, `remaining_minor` and `over_budget` are computed on every read,
 never stored. `spent_minor` is a `SUM` over `integer` rows, which Postgres
 returns as `bigint`, so it can exceed the 32-bit range that `limit_minor` has.
+
+## Token
+
+Every request except health carries `Authorization: Bearer <token>`: a JWT
+(JWS compact), `HS256` only, signed by Node with `BUDGETS_TOKEN_SECRET`.
+*(Decided, ADR 0002 §6.)*
+
+Header: `{"alg":"HS256","typ":"JWT"}`. `alg` must be exactly `HS256`; `typ`,
+if present, must be `JWT`; a `crit` header is rejected.
+
+Body (exactly these claims, nothing else):
+
+```json
+{
+  "iss": "finance-tracker-web",
+  "aud": "budgets-api",
+  "sub": "5f0c7c6e-3b0a-4d3e-9a51-6c1f0f8e2b17",
+  "maxBudgets": 3,
+  "sv": 2,
+  "iat": 1767225600,
+  "exp": 1767225900
+}
+```
+
+| Claim | Meaning | The API requires |
+|---|---|---|
+| `iss` | Issuer | Exactly the string `finance-tracker-web`. |
+| `aud` | Audience | Exactly the string `budgets-api` (a list is rejected). |
+| `sub` | `users.id` | Non-empty string; a `users` row with this id exists. |
+| `maxBudgets` | `Entitlements.maxBudgets` from `src/server/billing.server.ts`: how many budgets the user may have | Present. An integer `>= 0`, or `null` for unlimited. Negative, fractional (`1.5`, `3.0`), boolean or string values are rejected; a missing claim is never "unlimited". |
+| `sv` | `users.session_version` at issue time | Integer, equal to the current `users.session_version` of `sub`. Checked on every request. |
+| `iat` | Issued at, Unix seconds | Integer, not more than 30 s in the future. |
+| `exp` | Expiry, Unix seconds, `iat + 300` | Integer, not more than 30 s in the past; `exp > iat`; `exp - iat <= 300`. |
+
+Also rejected: unknown claims (e.g. `plan`, `email`, `nbf`), duplicate JSON
+keys, and tokens that are not three unpadded base64url segments. Every
+rejection is the same `401 unauthorized` ([Errors](#errors)); the reason is
+logged, never the token. No database access happens before the token itself
+is valid. The shared fixture
+[contracts/fixtures/budgets-token.json](contracts/fixtures/budgets-token.json)
+pins the exact serialization both sides must produce and accept.
+
+The API exposes the claim internally as `max_budgets` (snake_case); the claim
+name stays `maxBudgets` because TypeScript computes the value.
 
 ## Endpoints
 
@@ -97,10 +143,10 @@ integer (`10.0`, `"10"` and `true` are rejected).
 
 Notes:
 
-- `max_budgets` is the free-plan limit for a `free` token and `null` for
-  `pro` (same convention as `Entitlements.maxAccounts` in
-  `src/server/billing.server.ts`). The number lives only in Python (ADR 0002
-  §7), so the UI must get it from here to render the upsell text.
+- `max_budgets` is the token's `maxBudgets` claim, echoed back: an integer
+  limit, or `null` for unlimited (same convention as
+  `Entitlements.maxAccounts`). The number is computed in TypeScript
+  (`entitlementsForPlan()`, ADR 0002 §7); the API only enforces it.
 - E3 covers both "change limit" and "reassign category" from the operations
   list. Reassigning is allowed for any budget, not only orphans.
 - A budget that belongs to another user is `404 budget_not_found`, never
@@ -154,9 +200,9 @@ Example:
   "type": "urn:finance-tracker:problem:budget_limit_reached",
   "title": "Budget limit reached",
   "status": 403,
-  "detail": "Free plan is limited to 3 budgets. Upgrade to Pro for unlimited budgets.",
+  "detail": "Budget limit of 3 reached.",
   "instance": "/budgets-api/v1/budgets",
-  "error": "Free plan is limited to 3 budgets. Upgrade to Pro for unlimited budgets.",
+  "error": "Budget limit of 3 reached.",
   "code": "budget_limit_reached",
   "limit": 3
 }
@@ -164,8 +210,8 @@ Example:
 
 | `code` | Status | When |
 |---|---|---|
-| `unauthorized` | 401 | Token missing, malformed, bad signature, expired, wrong audience, unknown `plan`, or its user no longer exists. One code for all of them; the reason is logged, not returned. Sent with `WWW-Authenticate: Bearer`. |
-| `budget_limit_reached` | 403 | Creating a budget would exceed the free-plan limit. Carries `limit`. |
+| `unauthorized` | 401 | Token missing, malformed, bad signature, wrong `alg`, expired or too long-lived, wrong issuer or audience, a missing, unknown or mistyped claim (including an invalid `maxBudgets`), its user no longer exists, or `sv` no longer matches `users.session_version`. One code for all of them; the reason is logged, not returned. Sent with `WWW-Authenticate: Bearer`. |
+| `budget_limit_reached` | 403 | Creating a budget would exceed the token's `maxBudgets`. Carries `limit`. The detail names no plan; the UI builds the upsell text from `code` and `limit`. |
 | `budget_not_found` | 404 | No budget with that id for this user. |
 | `category_not_found` | 404 | No category with that id for this user. |
 | `budget_exists` | 409 | The category already has a budget (create or reassign). |
@@ -237,17 +283,20 @@ delete can orphan several budgets.
 
 ## Plan limit
 
-- Free: at most 3 budgets, orphans included. Pro: unlimited. *(Decided.)*
-- The API trusts the plan in the token and never reads `subscriptions`.
-  *(Decided, ADR 0002 §7.)* An unknown plan value fails closed (`401`), it is
-  not treated as `pro`.
-- The free limit comes from a Python-side env variable. Name **proposed**:
-  `BUDGETS_FREE_MAX_BUDGETS`, default `3`, positive integer
-  ([contracts/shared-config.md](contracts/shared-config.md)).
+- A user may have at most `maxBudgets` budgets (from the token), orphans
+  included; `null` means unlimited. *(Decided, ADR 0002 §7.)* Today that is 3
+  for the free plan and unlimited for Pro, but only TypeScript knows that.
+- The API never reads `subscriptions` and never sees a plan name. It enforces
+  the number it is given. A missing or malformed `maxBudgets` fails closed
+  (`401`), it is never treated as unlimited.
+- The free number is configured on the Node side:
+  `BILLING_FREE_MAX_BUDGETS`, default `3`, positive integer, next to
+  `BILLING_FREE_MAX_ACCOUNTS` in `src/server/env.ts`. The API has no limit
+  setting of its own.
 - Creating over the limit is rejected. Existing budgets are never deleted or
   blocked by a downgrade; only creating new ones is (same as the account
   limit). **Proposed**, ADR 0002 leaves it open ([Q12](#q12)).
-- Changing a limit, reassigning and removing are never blocked by the plan.
+- Changing a limit, reassigning and removing are never blocked by the limit.
 - Concurrent creates must not slip past the limit. Serialize creates per user,
   e.g. with `pg_advisory_xact_lock(hashtext(user_id))`, and count inside the
   same transaction.
@@ -307,9 +356,9 @@ client gets a specific error, and the database is the backstop.
 
 | ID | Constraint | Enforced where | API behavior when violated |
 |---|---|---|---|
-| C1 | Request carries a valid token: present, well-formed, signature, not expired, right audience. | Token (API) | `401 unauthorized`. No database access before this passes. |
-| C2 | Token `plan` is `free` or `pro`. | Token (API) | `401 unauthorized` (fail closed; never defaults to `pro`). |
-| C3 | Token user exists: `budgets.user_id NOT NULL REFERENCES users(id)`. | API (lookup), DB (FK) backstop | `401 unauthorized`. An FK violation on `user_id` must map to `401`, never surface as `500`. |
+| C1 | Request carries a valid token: present, well-formed, `HS256`, signature, not expired, lifetime `<= 300` s, right issuer and audience, exactly the [token claims](#token). | Token (API) | `401 unauthorized`. No database access before this passes. |
+| C2 | Token `maxBudgets` is an integer `>= 0` or `null`. | Token (API) | `401 unauthorized` (fail closed; never defaults to unlimited). |
+| C3 | Token user exists (`budgets.user_id NOT NULL REFERENCES users(id)`) and token `sv` equals `users.session_version`. | API (one lookup), DB (FK) backstop | `401 unauthorized`. An FK violation on `user_id` must map to `401`, never surface as `500`. |
 | C4 | A user only sees and changes their own budgets. | API only (`user_id = <token user>` in every query) | Read: other users' budgets are absent. Write: `404 budget_not_found`. |
 | C5 | `budgets.id` is a unique primary key. | DB (`PRIMARY KEY`); API generates a UUID | Not reachable by clients (ids are never client-supplied). A collision is `500 internal_error`. |
 | C6 | `category_id` references an existing category. | API (lookup), DB (FK) backstop | `404 category_not_found`. An FK violation caused by a category deleted between the check and the write maps to the same `404`. |
@@ -320,8 +369,8 @@ client gets a specific error, and the database is the backstop.
 | C11 | Request body has only known fields; `POST` has both; `PATCH` has at least one. | API (request model) | `422 validation_error`. |
 | C12 | One budget per category per user: `UNIQUE (user_id, category_id)`. | DB (unique constraint). API may pre-check, but the constraint decides under concurrency. | `409 budget_exists`, on create and on reassign. |
 | C13 | Several orphans may coexist: NULLs are distinct in C12. | DB | Not a violation. Must not produce `409`. |
-| C14 | Free plan: at most `BUDGETS_FREE_MAX_BUDGETS` budgets, orphans included. | **API only** (advisory lock + count in one transaction). Nothing in the schema. | `403 budget_limit_reached` with `limit`. Nothing is inserted. |
-| C15 | Pro plan: no limit. | API | Not a violation. |
+| C14 | Integer `maxBudgets`: at most that many budgets, orphans included. | **API only** (advisory lock + count in one transaction). Nothing in the schema. | `403 budget_limit_reached` with `limit`. Nothing is inserted. |
+| C15 | `maxBudgets: null`: no limit. | API | Not a violation. |
 | C16 | Over the limit after a downgrade: existing budgets stay usable. | API | List, change, reassign and remove succeed; only create returns `403`. |
 | C17 | A budget cannot be orphaned by the client; only a category delete sets `category_id` to NULL. | API (request model), DB (`ON DELETE SET NULL`) | `PATCH` with `category_id: null` → `422 validation_error`. |
 | C18 | Deleting a category keeps its budget as an orphan. | DB (`ON DELETE SET NULL`) | Not a violation. The budget is listed with `category_id: null`, zeroed spending. |
@@ -361,17 +410,26 @@ a fixed injected clock, and tokens minted by a test helper. "User A" and
 - AND the body is the same in all five cases
 - AND no row is created or changed.
 
-**R2 (C2) — An unknown plan fails closed.**
-`test_unknown_plan_claim_is_401`
-- WHEN a correctly signed token carries `plan: "enterprise"`
+**R2 (C2) — An invalid budget limit fails closed.**
+`test_invalid_max_budgets_claim_is_401`
+- WHEN a correctly signed token has no `maxBudgets`, or `maxBudgets` is `-1`,
+  `1.5`, `true` or `"3"`
 - THEN the response is `401 unauthorized`
-- AND the user is not treated as `pro`.
+- AND the user is not treated as unlimited
+- AND `0`, `3` and `null` are accepted.
 
 **R3 (C3) — A token for a user that no longer exists is rejected.**
 `test_token_for_deleted_user_is_401`
 - GIVEN a valid token for user A, and user A's row has been deleted
 - WHEN `POST /budgets` is called with it
 - THEN the response is `401 unauthorized`, not `500`.
+
+**R3b (C3) — A revoked session is rejected immediately.**
+`test_stale_session_version_is_401`
+- GIVEN a valid token for user A that has been accepted
+- WHEN user A's `users.session_version` is incremented ("log out
+  everywhere", password change)
+- THEN the same token gets `401 unauthorized`, before it expires.
 
 **R4 (C4) — Budgets are scoped to the token's user.**
 `test_other_users_budget_is_invisible_and_untouchable`
@@ -468,25 +526,25 @@ a fixed injected clock, and tokens minted by a test helper. "User A" and
 
 **R16 (C14) — Free plan is limited, orphans included.**
 `test_free_plan_limit_counts_orphans_and_holds_under_concurrency`
-- GIVEN a `free` user with 3 budgets, one of them an orphan, and the limit
-  configured as 3
+- GIVEN a user with 3 budgets, one of them an orphan, and a token with
+  `maxBudgets: 3`
 - WHEN they create a fourth
 - THEN the response is `403 budget_limit_reached` with `limit: 3`
 - AND still 3 budgets exist
-- AND GIVEN a `free` user with 2 budgets
+- AND GIVEN a user with 2 budgets and `maxBudgets: 3`
 - WHEN two creates for different categories run concurrently
 - THEN exactly one is `201`, the other is `403`, and 3 budgets exist.
 
-**R17 (C15) — Pro plan is unlimited.**
-`test_pro_plan_has_no_budget_limit`
-- GIVEN a `pro` user with 3 budgets
+**R17 (C15) — A null limit is unlimited.**
+`test_null_max_budgets_has_no_budget_limit`
+- GIVEN a user with 3 budgets and a token with `maxBudgets: null`
 - WHEN they create a fourth
 - THEN the response is `201`
 - AND `GET /budgets` returns `max_budgets: null`.
 
 **R18 (C16) — A downgrade blocks only creating.**
 `test_downgraded_user_keeps_existing_budgets`
-- GIVEN a user with 5 budgets and a `free` token
+- GIVEN a user with 5 budgets and a token with `maxBudgets: 3`
 - WHEN they list, change a limit, reassign one, and remove one
 - THEN each succeeds and the list returned all 5 before the removal
 - AND WHEN they create one (4 remain, limit 3)
@@ -696,10 +754,10 @@ default this spec is written against.
 
 | ID | Question | Default in this spec |
 |---|---|---|
-| Q20 | **Token format and lifecycle** (ADR 0002). | Proposed in [contracts/ts-to-python-token.md](contracts/ts-to-python-token.md). |
+| Q20 | **Token format and lifecycle** (ADR 0002). | **Decided:** see [Token](#token) and [contracts/ts-to-python-token.md](contracts/ts-to-python-token.md). |
 | <a id="q15"></a>Q15 | **Where the browser reaches the API.** The app's CSP is `connect-src 'self' ws: wss:` (`src/lib/http-security.ts`), so a browser call to a second origin is blocked today. | Same origin under `/budgets-api/` via a reverse proxy; see [contracts/browser-to-python-api.md](contracts/browser-to-python-api.md). |
 | Q21 | **Who sends the email** (ADR 0002). In `TEST_MODE`, emails are captured in the Node process's memory, so an email sent by Python directly is invisible to the E2E suite. | Undecided; see [contracts/email.md](contracts/email.md). |
-| Q22 | **Env variable name for the free limit** (ADR 0002). | `BUDGETS_FREE_MAX_BUDGETS`. |
-| Q23 | **Session revocation.** Check `users.session_version` on each request, or accept the delay up to token expiry (ADR 0002 consequence)? | The user row is read on every request anyway (C3), so the check is nearly free. Suggest checking; not assumed by the scenarios. |
+| Q22 | **Env variable name for the free limit** (ADR 0002). | `BILLING_FREE_MAX_BUDGETS`, on the Node side (the limit travels in the token). |
+| Q23 | **Session revocation.** Check `users.session_version` on each request, or accept the delay up to token expiry (ADR 0002 consequence)? | **Decided:** checked on every request through the token's `sv` claim (C3, R3b). |
 | Q24 | **Test database and how E2E reaches the Python API** (ADR 0001). `TEST_MODE` still uses in-memory PGlite, which has no `budgets` tables. | Undecided. Blocks R20's Node-side counterpart and all E2E coverage. |
 | Q25 | **Deployment.** The `Dockerfile` and CI build only the Node app; nothing runs the Python migrations or the API in production or CI. | Undecided; see [contracts/migration-order.md](contracts/migration-order.md). |
