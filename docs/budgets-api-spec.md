@@ -229,7 +229,7 @@ Example:
 | `code` | Status | When |
 |---|---|---|
 | `unauthorized` | 401 | Token missing, malformed, bad signature, wrong `alg`, expired or too long-lived, wrong issuer or audience, a missing, unknown or mistyped claim (including an invalid `maxBudgets`), its user no longer exists, or `sv` no longer matches `users.session_version`. One code for all of them; the reason is logged, not returned. Sent with `WWW-Authenticate: Bearer`. |
-| `budget_limit_reached` | 403 | Creating a budget would exceed the token's `maxBudgets`. Carries `limit`. The detail names no plan; the UI builds the upsell text from `code` and `limit`. |
+| `budget_limit_reached` | 403 | Creating a budget would exceed the token's `maxBudgets`. Carries `limit`. The detail names no plan. The UI shows a localized "limit reached" message built from `code` and `limit`; **there is no upsell UI** (decided). |
 | `budget_not_found` | 404 | No budget with that id for this user. |
 | `category_not_found` | 404 | No category with that id for this user. |
 | `budget_exists` | 409 | The category already has a budget (create or reassign). |
@@ -819,6 +819,7 @@ default this spec is written against.
 | Q17 | **History.** "Amount spent this month" — is there any view of past months? | No. Nothing is stored per month. |
 | Q18 | **Transfers between the user's own accounts** are negative amounts; if categorized, they count as spending. | Counted like any other negative amount. |
 | Q19 | **Maximum limit.** | 2147483647 minor units (the column type). |
+| Q28 | **Upsell.** TASK.md is tagged `pro-upsell`. | **Decided:** no upsell UI. A user at the limit sees a plain, localized "limit reached" message with the number. |
 
 ### From the ADRs
 

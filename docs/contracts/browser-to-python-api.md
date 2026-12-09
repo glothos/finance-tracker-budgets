@@ -89,7 +89,7 @@ Client rules (TypeScript side of the contract):
 | `backend/tests/test_openapi_contract.py` — the generated OpenAPI document equals the committed `docs/contracts/fixtures/budgets-openapi.json`. Any schema change shows up as a diff in review. | Python | planned |
 | `tests/budgets-client.test.ts` — the fetch wrapper maps each problem `code` to `{ error, code, limit? }`, and every `code` in the committed OpenAPI document has a Paraglide message | TS (Vitest) | planned |
 | `tests/http-security.test.ts` — "securityHeaders sets the standard set…" pins the current `connect-src`. It must be updated on purpose if a separate origin is chosen. | TS (Vitest) | exists |
-| `tests/e2e/budgets.spec.ts` — create, change limit, remove, over-budget display, free-plan limit and upsell, orphan display, error and empty states | E2E | blocked (spec Q24) |
+| `tests/e2e/budgets.spec.ts` — create, change limit, remove, over-budget display, free-plan limit message (no upsell, spec Q28), orphan display, error and empty states | E2E | blocked (spec Q24) |
 
 ## Open
 

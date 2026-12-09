@@ -78,4 +78,4 @@ can be right on one side and wrong on the other with no error.
 | Cross-language token fixture ([ts-to-python-token.md](ts-to-python-token.md)) — proves both sides derive the same signature from the same secret | Both | exists (`tests/budgets-token.test.ts`, `backend/tests/test_auth_token.py`) |
 | `backend/tests/test_budgets_api.py::test_spent_covers_only_current_month` (spec R23), run with the database session `TimeZone` set to a non-UTC zone and the clock near a month boundary | Python | planned |
 | `tests/env-example.test.ts` — every variable named in `src/server/env.ts` appears in `.env.example`, and every field of the Python `Settings` appears in `backend/.env.example` | TS (Vitest) | planned |
-| `tests/e2e/budgets.spec.ts` — the limit shown in the upsell equals the `limit` in the API's error | E2E | blocked (spec Q24) |
+| `tests/e2e/budgets.spec.ts` — the limit shown in the "limit reached" message equals the `limit` in the API's error (no upsell UI, spec Q28) | E2E | blocked (spec Q24) |
