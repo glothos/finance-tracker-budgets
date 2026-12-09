@@ -54,7 +54,15 @@ MESSAGE = EmailMessage(
     "http://localhost:3000/budgets",
 )
 
-EMAIL_VARS = ("ALERT_EMAIL_PROVIDER", "RESEND_API_KEY", "ALERT_EMAIL_FROM", "EMAIL_FROM")
+BASE_URL = "https://finance.example"
+
+EMAIL_VARS = (
+    "ALERT_EMAIL_PROVIDER",
+    "RESEND_API_KEY",
+    "ALERT_EMAIL_FROM",
+    "EMAIL_FROM",
+    "APP_BASE_URL",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -147,6 +155,7 @@ def test_resend_sender_uses_from_env_and_never_sends_in_test_mode(
         ALERT_EMAIL_PROVIDER="resend",
         RESEND_API_KEY=API_KEY,
         ALERT_EMAIL_FROM=FROM,
+        APP_BASE_URL=BASE_URL,
     )
     sender = make_sender(EmailSettings(_env_file=env_file), client=fake.client())
     send(sender)
@@ -313,6 +322,7 @@ def test_resend_mode_builds_a_resend_sender(tmp_path: Path) -> None:
         ALERT_EMAIL_PROVIDER="resend",
         RESEND_API_KEY=API_KEY,
         ALERT_EMAIL_FROM=FROM,
+        APP_BASE_URL=BASE_URL,
     )
     settings = EmailSettings(_env_file=env_file)
     assert isinstance(make_sender(settings, client=no_http()), ResendSender)
@@ -332,7 +342,9 @@ def test_resend_mode_requires_key_and_from(
     tmp_path: Path, values: dict[str, str], missing: set[str]
 ) -> None:
     """Fail at startup, not on the first alert of the month."""
-    env_file = write_env(tmp_path, ALERT_EMAIL_PROVIDER="resend", **values)
+    env_file = write_env(
+        tmp_path, ALERT_EMAIL_PROVIDER="resend", APP_BASE_URL=BASE_URL, **values
+    )
     with pytest.raises(ValidationError) as exc:
         EmailSettings(_env_file=env_file)
     for field in missing:
@@ -346,8 +358,31 @@ def test_resend_mode_does_not_fall_back_to_nodes_email_from(tmp_path: Path) -> N
         ALERT_EMAIL_PROVIDER="resend",
         RESEND_API_KEY=API_KEY,
         EMAIL_FROM=FROM,
+        APP_BASE_URL=BASE_URL,
     )
     with pytest.raises(ValidationError, match="alert_email_from"):
+        EmailSettings(_env_file=env_file)
+
+
+def test_resend_mode_requires_app_base_url(tmp_path: Path) -> None:
+    """Real emails must not link to localhost: no default in resend mode."""
+    env_file = write_env(
+        tmp_path, ALERT_EMAIL_PROVIDER="resend", RESEND_API_KEY=API_KEY, ALERT_EMAIL_FROM=FROM
+    )
+    with pytest.raises(ValidationError, match="app_base_url"):
+        EmailSettings(_env_file=env_file)
+
+
+def test_console_mode_defaults_the_base_url_like_node(tmp_path: Path) -> None:
+    assert EmailSettings(_env_file=tmp_path / "missing.env").base_url == "http://localhost:3000"
+    env_file = write_env(tmp_path, APP_BASE_URL="https://finance.example/")
+    assert EmailSettings(_env_file=env_file).base_url == "https://finance.example"
+
+
+@pytest.mark.parametrize("base_url", ["finance.example", "ftp://finance.example", "http://"])
+def test_app_base_url_must_be_http(tmp_path: Path, base_url: str) -> None:
+    env_file = write_env(tmp_path, APP_BASE_URL=base_url)
+    with pytest.raises(ValidationError, match="app_base_url"):
         EmailSettings(_env_file=env_file)
 
 
@@ -358,6 +393,7 @@ def test_from_address_must_be_an_email(tmp_path: Path, from_address: str) -> Non
         ALERT_EMAIL_PROVIDER="resend",
         RESEND_API_KEY=API_KEY,
         ALERT_EMAIL_FROM=from_address,
+        APP_BASE_URL=BASE_URL,
     )
     with pytest.raises(ValidationError, match="alert_email_from"):
         EmailSettings(_env_file=env_file)
@@ -387,6 +423,7 @@ def test_api_key_is_never_shown_in_repr_or_errors(tmp_path: Path) -> None:
         ALERT_EMAIL_PROVIDER="resend",
         RESEND_API_KEY=API_KEY,
         ALERT_EMAIL_FROM=FROM,
+        APP_BASE_URL=BASE_URL,
     )
     settings = EmailSettings(_env_file=env_file)
     assert API_KEY not in repr(settings)
@@ -397,6 +434,7 @@ def test_api_key_is_never_shown_in_repr_or_errors(tmp_path: Path) -> None:
         ALERT_EMAIL_PROVIDER="resend",
         RESEND_API_KEY=API_KEY,
         ALERT_EMAIL_FROM="not-an-address",
+        APP_BASE_URL=BASE_URL,
     )
     with pytest.raises(ValidationError) as exc:
         EmailSettings(_env_file=env_file)

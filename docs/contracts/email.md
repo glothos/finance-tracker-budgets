@@ -121,14 +121,14 @@ bearer token; the endpoint is not reachable from the browser.
 
 | Test | Side | State |
 |---|---|---|
-| `backend/tests/test_alerts.py::test_alert_is_claimed_once_per_budget_per_month` (spec R27) | Python | planned |
-| `backend/tests/test_alerts.py::test_alert_period_is_first_of_month` (spec R28) | Python | planned |
-| `backend/tests/test_alerts.py::test_alert_snapshots_spent_and_limit` (spec R29) | Python | planned |
-| `backend/tests/test_alerts.py::test_failed_send_leaves_sent_at_null_and_retry_sends_once` (spec R30) | Python | planned |
-| `backend/tests/test_alerts.py::test_orphan_budget_never_alerts` (spec R31) | Python | planned |
-| `backend/tests/test_alerts.py::test_no_alert_without_verified_email` (spec R32) | Python | planned |
-| `backend/tests/test_alerts.py::test_message_has_to_subject_text_and_no_amount_in_subject` — the message handed to the sender is exactly `{to, subject, text}` | Python | planned |
-| `backend/tests/test_alerts.py::test_logs_carry_no_amounts_or_addresses` | Python | planned |
+| `backend/tests/test_alerts.py::test_alert_is_claimed_once_per_budget_per_month` (spec R27) | Python | done |
+| `backend/tests/test_alerts.py::test_alert_period_is_first_of_month` (spec R28) | Python | done |
+| `backend/tests/test_alerts.py::test_alert_snapshots_spent_and_limit` (spec R29) | Python | done |
+| `backend/tests/test_alerts.py::test_failed_send_leaves_sent_at_null_and_retry_sends_once` (spec R30) | Python | done |
+| `backend/tests/test_alerts.py::test_orphan_budget_never_alerts` (spec R31) | Python | done |
+| `backend/tests/test_alerts.py::test_no_alert_without_verified_email` (spec R32) | Python | done |
+| `backend/tests/test_alerts.py::test_message_has_to_subject_text_and_no_amount_in_subject` — the message handed to the sender is exactly `{to, subject, text}` | Python | done |
+| `backend/tests/test_alerts.py::test_logs_carry_no_amounts_or_addresses` | Python | done |
 | These Python tests use a fake sender injected into the check. They prove the claim logic, not delivery. | | |
 | `tests/e2e/budgets.spec.ts` — spending over a budget produces exactly one email, and a second transaction in the same month produces no second one | E2E | blocked: `/test-emails` cannot see Python-sent mail; needs a Python capture mode, the worker running under Playwright (spec Q30) and E2E access to the Python API (spec Q24) |
 | `backend/tests/test_email_sender.py` (spec R39) — Resend request uses `ALERT_EMAIL_FROM` and the claim key as `Idempotency-Key`; console/test mode makes no HTTP call | Python | done |

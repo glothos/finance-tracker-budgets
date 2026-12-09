@@ -27,12 +27,14 @@ MIN_SECRET_LENGTH = 32
 
 DEFAULT_CORS_ORIGINS = ["http://localhost:3000"]
 DEFAULT_PORT = 3001
+DEFAULT_APP_BASE_URL = "http://localhost:3000"
 
 # scheme://host[:port], nothing else: no wildcard, path or trailing slash.
 _ORIGIN = re.compile(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?")
 
 # A From address in either form Resend accepts: "a@b.c" or "Name <a@b.c>".
 _ADDRESS = r"[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+"
+_BASE_URL = re.compile(r"https?://[^\s/]+(/\S*)?")
 _FROM_ADDRESS = re.compile(rf"{_ADDRESS}|[^<>]*[^\s<>][^<>]*\s<{_ADDRESS}>")
 
 
@@ -114,8 +116,17 @@ class EmailSettings(BaseSettings):
     alert_email_provider: Literal["console", "resend"] = "console"
     resend_api_key: SecretStr | None = None
     alert_email_from: str | None = None
+    # Base of the link in the email, never requested by the worker. Same
+    # variable as Node's `env.email.baseUrl` (src/server/env.ts). Required in
+    # resend mode, so real emails never link to localhost; console mode falls
+    # back to Node's development default (`base_url`).
+    app_base_url: str | None = None
 
-    @field_validator("resend_api_key", "alert_email_from", mode="before")
+    @property
+    def base_url(self) -> str:
+        return self.app_base_url or DEFAULT_APP_BASE_URL
+
+    @field_validator("resend_api_key", "alert_email_from", "app_base_url", mode="before")
     @classmethod
     def _empty_is_unset(cls, value: Any) -> Any:
         if isinstance(value, str) and not value.strip():
@@ -129,12 +140,22 @@ class EmailSettings(BaseSettings):
             raise ValueError('must be "name@domain" or "Name <name@domain>"')
         return value.strip() if value is not None else None
 
+    @field_validator("app_base_url")
+    @classmethod
+    def _valid_base_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        text = value.strip().rstrip("/")
+        if not _BASE_URL.fullmatch(text):
+            raise ValueError("must be an http:// or https:// URL")
+        return text
+
     @model_validator(mode="after")
     def _resend_needs_key_and_from(self) -> EmailSettings:
         if self.alert_email_provider == "resend":
             missing = [
                 name
-                for name in ("resend_api_key", "alert_email_from")
+                for name in ("resend_api_key", "alert_email_from", "app_base_url")
                 if getattr(self, name) is None
             ]
             if missing:
