@@ -3,7 +3,7 @@
 Behavior of the Budgets API.
 
 **Sources:**
-[`backend/migrations/0001_create_budgets.sql`](../backend/migrations/0001_create_budgets.sql) (schema),
+[`backend/migrations/0001_create_budgets.sql`](../backend/migrations/0001_create_budgets.sql) and the later files in [`backend/migrations/`](../backend/migrations/) (schema),
 [ADR 0001](adr-0001-budgets-python-api-and-real-postgres.md),
 [ADR 0002](adr-0002-budgets-api-design.md),
 [TASK.md](../TASK.md) (feature requirements).
@@ -382,9 +382,9 @@ delete can orphan several budgets.
 
 - Sent when a budget goes over (`spent_minor > limit_minor`), at most once per
   budget per month. *(Decided, TASK.md.)*
-- The once-per-month guarantee is enforced by the database: the API first
-  inserts `(budget_id, period)` into `budget_alerts` with `ON CONFLICT DO
-  NOTHING`, and only the request that inserted the row sends the email.
+- The once-per-month guarantee is enforced by the database: the alert worker
+  first inserts `(budget_id, period)` into `budget_alerts` with `ON CONFLICT
+  DO NOTHING`, and an email is sent only for a row claimed that way.
   `period` is the first day of the month.
 - `sent_at` is set when the email is actually sent. If sending fails it stays
   `NULL` and a retry may send it. Concurrent retries are kept apart by a row
@@ -420,7 +420,7 @@ existing Postgres.
 - **Runner:** [Procrastinate](https://procrastinate.readthedocs.io/) (a
   Postgres-backed task queue) in a separate worker process/service (not inside the API) from the same
   `backend/` package and image ([Q25](#q25)). One periodic task, `check_over_budget`, runs **every
-  60 seconds** (cron `* * * * *`). It takes no arguments, so the queue
+  60 seconds** (cron `* * * * *`). It takes only Procrastinate's tick timestamp, so the queue
   tables never hold user data.
 - **One run at a time:** the task uses a Procrastinate `lock`/`queueing_lock`
   so a slow run is never overlapped by the next tick, and several worker
@@ -442,7 +442,7 @@ existing Postgres.
   5. **Watermark:** only budgets with a possible change since the last
      successful run are evaluated (see below).
 - **Watermark** (`last_run_at`): one value, stored in a Python-owned table
-  (proposed name `budget_alert_runs`, see [G13](#g13)). A run:
+  (`budget_alert_runs`, see [G13](#g13)). A run:
   1. reads `last_run_at` and its own start time `run_at` (injected clock);
   2. evaluates the budgets whose user has a transaction with
      `transactions.created_at > last_run_at`, or whose
@@ -586,7 +586,7 @@ client gets a specific error, and the database is the backstop.
 | C27 | At most one alert per budget per month: `PRIMARY KEY (budget_id, period)`. | DB (primary key) via `INSERT ... ON CONFLICT DO NOTHING` | The second claim inserts nothing and sends nothing. Never an error to the client. |
 | C28 | `budget_alerts.period` is the first day of a month: `CHECK (date_trunc('month', period) = period)`. | DB (check). API always computes the value. | Not reachable by clients. A violation is a bug: `500`, logged. See [G9](#g9). |
 | C29 | Alert snapshots: `spent_minor` is `NOT NULL bigint` (since `0002`, [G1](#g1)), `limit_minor` is `NOT NULL integer`. | DB | Not reachable by clients. Before `0002`, `spent_minor` above 2147483647 made the insert fail. |
-| C30 | `sent_at` is NULL until the email was actually sent. | API (two-step write) | A failed send leaves `sent_at` NULL; the request that triggered the check still succeeds. |
+| C30 | `sent_at` is NULL until the email was actually sent. | API (two-step write) | A failed send leaves `sent_at` NULL; the worker run still completes. |
 | C31 | Orphans never alert. | API | Not an error. No row, no email. |
 | C32 | No alert email without a verified address. | API (reads `users.email`, `users.email_verified_at`) | Not an error. No row, no email. |
 | C33 | Errors are problem details carrying `error` and `code`. | API (exception handlers) | Applies to every non-2xx response, including framework-generated ones. |
@@ -727,7 +727,7 @@ a fixed injected clock, and tokens minted by a test helper. "User A" and
 - AND `created_at` is unchanged.
 
 **R15 (C17) — A client cannot orphan a budget.**
-`test_patch_category_null_is_422`
+`test_patch_body_is_validated` (the `category_id: null` case)
 - WHEN `PATCH /budgets/{id}` is sent `{ "category_id": null }`
 - THEN the response is `422 validation_error`
 - AND the budget keeps its category.
@@ -750,7 +750,7 @@ a fixed injected clock, and tokens minted by a test helper. "User A" and
 ### Plan limit
 
 **R16 (C14) — Free plan is limited, orphans included.**
-`test_free_plan_limit_counts_orphans_and_holds_under_concurrency`
+`test_free_plan_limit_counts_orphans`, `test_free_plan_limit_holds_under_concurrency`
 - GIVEN a user with 3 budgets, one of them an orphan, and a token with
   `maxBudgets: 3`
 - WHEN they create a fourth
@@ -906,12 +906,12 @@ orphaned budget, sent, unsent and past-month alerts)
   to `20000`
 - THEN the alert row still has `spent_minor: 12000`, `limit_minor: 10000`.
 
-**R30 (C30) — A failed send can be retried and never blocks the request.**
+**R30 (C30) — A failed send can be retried and never fails the run.**
 `test_failed_send_leaves_sent_at_null_and_retry_sends_once`
 - GIVEN the email sender fails
 - WHEN the over-budget check runs
 - THEN the alert row exists with `sent_at` NULL
-- AND the request that triggered the check still returns its normal response
+- AND the run still completes
 - AND WHEN the sender works and the check runs again
 - THEN one email is sent and `sent_at` is set
 - AND a further run sends nothing.
@@ -1018,7 +1018,9 @@ run against the mock Budgets API in `tests/helpers/mock-budgets-api.ts`.
 - AND Node requested the export once, with a token for A.
 
 **R43 (C40) — An unavailable Budgets API fails the whole export.**
-`tests/compliance.test.ts` "Budgets API down or 401 fails the whole export",
+`tests/compliance.test.ts` "fails the whole export when the Budgets API is down",
+"fails the whole export when the Budgets API errors", "answers 503 with no zip
+when the Budgets API is down",
 `tests/budgets-export.test.ts`
 - GIVEN a user with data in every table and budgets in the Budgets API
 - WHEN the API is down, rejects the token (`401`, key mismatch), answers
@@ -1071,8 +1073,8 @@ run against the mock Budgets API in `tests/helpers/mock-budgets-api.ts`.
 
 What the API needs that `0001_create_budgets.sql` (or the shared schema) does
 not provide. `0001` is already applied to the local database and the runner
-refuses edited files (checksum), so any fix is a **new** `0002_*.sql`. No
-migration is created by this spec.
+refuses edited files (checksum), so any fix is a **new** file.
+`0002` (G1) and `0003` (G13) were added this way.
 
 | ID | Gap | Impact | Options |
 |---|---|---|---|
@@ -1089,7 +1091,7 @@ migration is created by this spec.
 | G11 | `categories.parent_id` has no foreign key and no cycle protection (Drizzle-owned). | The recursive CTE must scope by `user_id` at every level and tolerate cycles and dangling parents (C24). | Handle in the query — **proposed**. Changing the column is a Drizzle-side decision. |
 | <a id="g12"></a>G12 | `budget_alerts` has no `user_id`. | Export and any per-user alert query must join through `budgets`. Alert history of a removed budget is gone, so it is not in a later export. | Accept. |
 | <a id="g13"></a>G13 | No place to store the worker watermark. | The alert worker cannot skip unchanged budgets. | New Python-owned table, e.g. `budget_alert_runs (id boolean PRIMARY KEY DEFAULT true CHECK (id), last_run_at timestamptz NOT NULL)`: one row, no foreign keys. **Decided (confirmed 2026-12-09):** two isolated files, `0002_*.sql` = G1 (`spent_minor` → `bigint`), `0003_*.sql` = this table. No foreign keys, no Drizzle-owned objects; only ordering after `0001`. **Created:** `0002_budget_alerts_spent_bigint.sql`, `0003_create_budget_alert_runs.sql` (tests: `backend/tests/test_migrations_alerts.py`). |
-| <a id="g14"></a>G14 | Procrastinate needs its own schema (`procrastinate_jobs`, `procrastinate_periodic_defers`, functions, types) in the same database. | A third migration source next to Drizzle and the Python runner. | **Dependency to confirm before applying:** it must run after Drizzle (fixed order); it does not reference app tables; Drizzle must never touch its objects (drizzle-kit `push`/introspection would see them); upgrading Procrastinate brings its own migration files. **Decided:** a separate CLI step after the Python runner (`procrastinate schema --apply`, then its own migration files on upgrade); not tracked in `python_migrations`, no checksum. Not idempotent: the deploy must apply it only on a fresh schema. Pin the package version. See [contracts/migration-order.md](contracts/migration-order.md). |
+| <a id="g14"></a>G14 | Procrastinate needs its own schema (`procrastinate_jobs`, `procrastinate_periodic_defers`, functions, types) in the same database. | A third migration source next to Drizzle and the Python runner. | **Dependency to confirm before applying:** it must run after Drizzle (fixed order); it does not reference app tables; Drizzle must never touch its objects (drizzle-kit `push`/introspection would see them); upgrading Procrastinate brings its own migration files. **Decided and built:** a separate step after the Python runner, `python -m finance_backend.queue_schema` (the third step of `migrate-all.sh`); not tracked in `python_migrations`, no checksum. Procrastinate's schema cannot be applied twice, so the step applies it only when `procrastinate_jobs` does not exist and is otherwise a no-op; an upgrade uses Procrastinate's own migration files. The package version is pinned (`procrastinate==3.12.0`). See [contracts/migration-order.md](contracts/migration-order.md). |
 | G15 | `transactions` has `created_at` but no `updated_at`; `categories` has neither. | The watermark cannot see edited transactions (amount, date, category) or moved categories ([Q26](#q26)). | **Decided:** accept for v1 ([Q26](#q26)). |
 
 Things checked and found sufficient: the `(user_id, category_id)` unique
@@ -1134,7 +1136,7 @@ default this spec is written against.
 | <a id="q21"></a>Q21 | **Who sends the email** (ADR 0002). In `TEST_MODE`, emails are captured in the Node process's memory, so an email sent by Python directly is invisible to the E2E suite. | **Decided:** Python (the alert worker) sends through Resend, From address from an env variable ([contracts/email.md](contracts/email.md)). Consequence: the E2E suite's `/test-emails` cannot see these emails (Q24). |
 | Q22 | **Env variable name for the free limit** (ADR 0002). | `BILLING_FREE_MAX_BUDGETS`, on the Node side (the limit travels in the token). |
 | Q23 | **Session revocation.** Check `users.session_version` on each request, or accept the delay up to token expiry (ADR 0002 consequence)? | **Decided:** checked on every request through the token's `sv` claim (C3, R3b). |
-| Q24 | **Test database and how E2E reaches the Python API** (ADR 0001). `TEST_MODE` still uses in-memory PGlite, which has no `budgets` tables. | Undecided. Blocks R20's Node-side counterpart and all E2E coverage. |
+| Q24 | **Test database and how E2E reaches the Python API** (ADR 0001). `TEST_MODE` still uses in-memory PGlite, which has no `budgets` tables. | Partly decided. The Python tests create their own throwaway Postgres database (`backend/tests/testdb.py`). Node's unit tests and E2E still run on in-memory PGlite, so they reach budget data through a mock or an in-browser fake of the API. Undecided: a shared test database and running the API under Playwright. Blocks R20's Node-side counterpart and all E2E coverage of the real API. |
 | <a id="q25"></a>Q25 | **Deployment.** The `Dockerfile` and CI build only the Node app; nothing runs the Python migrations or the API in production or CI. | **Decided:** one Python image, three roles: a one-off migration job (Drizzle → Python runner → Procrastinate schema), the API service, and a **separate** `procrastinate worker` service. Dockerfile/CI changes not designed yet. See [contracts/migration-order.md](contracts/migration-order.md). |
 
 ### From the alert worker decision

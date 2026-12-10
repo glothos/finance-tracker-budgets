@@ -7,7 +7,7 @@ can be right on one side and wrong on the other with no error.
 - **Exists today:** `DATABASE_URL` and `BUDGETS_TOKEN_SECRET` (read by
   both), `BILLING_FREE_MAX_BUDGETS`, `BUDGETS_API_URL` and
   `BUDGETS_API_PUBLIC_URL` (Node only), `CORS_ORIGINS` (Python only).
-- **Proposed:** every other variable name below.
+- Every other variable below also exists in the loader named for it.
 
 ## Owner
 
@@ -27,7 +27,7 @@ can be right on one side and wrong on the other with no error.
 |---|---|---|---|
 | `DATABASE_URL` | Pool in `src/db/index.ts`; drizzle-kit. Set in the repo-root `.env.local`. | Migration runner; API. Set in `backend/.env` (or the environment). | Must be the same database in both files. Must start with `postgres` (Python accepts `postgres://` and `postgresql://`). Ignored by Node when `TEST_MODE=1`. |
 | `BUDGETS_TOKEN_SECRET` | Signs the token. Set in the repo-root `.env.local`; when unset outside production, Node uses `DEV_BUDGETS_TOKEN_SECRET` (`src/server/env.ts`). | Verifies the token. Set in `backend/.env` (or the environment). | **The value in `backend/.env` must equal the value in the repo-root `.env.local`** (or Node's dev fallback when `.env.local` does not set it; `backend/.env.example` ships that value). At least 32 characters on both sides. Node also requires it to differ from `SESSION_SECRET` and refuses to boot in production without it; Python always requires it. Neither side can check the other's value. |
-| `TEST_MODE` | Switches to PGlite, test email capture, test-only routes | *Undefined.* | Python must never run tests against the dev database (ADR 0001: separate test database, `TEST_DATABASE_URL` or similar, refuse to start if equal to `DATABASE_URL`). Not designed yet (spec Q24). |
+| `TEST_MODE` | Switches to PGlite, test email capture, test-only routes | Not read. | The Python tests never query the dev database: `backend/tests/testdb.py` creates a throwaway database `budgets_test_<random>` on the server of `TEST_DATABASE_URL` (or `DATABASE_URL`) and drops it afterwards. Node in `TEST_MODE` uses in-memory PGlite, which Python cannot reach, so the two sides share no test database yet (spec Q24). |
 
 ### Variables read by one side that the other depends on
 
@@ -57,7 +57,7 @@ can be right on one side and wrong on the other with no error.
 
 | Setting | Finding | Rule |
 |---|---|---|
-| `TimeZone` | The local dev database session reports `America/Sao_Paulo`. It is a property of the server/role, not of either app. | Neither side may let the session timezone decide "this month". Python computes month boundaries from its clock and binds them as parameters. Optionally Python also sets `TimeZone=UTC` on its connections. |
+| `TimeZone` | The local dev database session reports `America/Sao_Paulo`. It is a property of the server/role, not of either app. | Neither side may let the session timezone decide "this month". Python computes month boundaries from its clock and binds them as parameters. Python also sets `TimeZone=UTC` on its connections (`backend/finance_backend/db.py`). |
 
 ## When it is violated
 
@@ -88,4 +88,4 @@ can be right on one side and wrong on the other with no error.
 | Cross-language token fixture ([ts-to-python-token.md](ts-to-python-token.md)) — proves both sides derive the same signature from the same secret | Both | exists (`tests/budgets-token.test.ts`, `backend/tests/test_auth_token.py`) |
 | `backend/tests/test_budgets_spent.py::test_spent_covers_only_current_month` (spec R23) and `::test_month_is_decided_in_utc_not_the_database_timezone` (non-UTC session `TimeZone`, clock near a month boundary) | Python | exists |
 | `tests/env-example.test.ts` — every key of `envSchema` in `src/server/env.ts` appears in `.env.example` (except the run modes `NODE_ENV`, `TEST_MODE`), and every field of the Python settings classes appears in `backend/.env.example` | TS (Vitest) | exists |
-| `tests/e2e/budgets.spec.ts` — the limit shown in the "limit reached" message equals the `limit` in the API's error (no upsell UI, spec Q28) | E2E | blocked (spec Q24) |
+| `tests/e2e/budgets.spec.ts` — the limit shown in the "limit reached" message equals the `limit` in the API's error (no upsell UI, spec Q28) | E2E | exists, against the in-browser fake API (`tests/e2e/budgets-api-fake.ts`). Against the real API: blocked (spec Q24). |

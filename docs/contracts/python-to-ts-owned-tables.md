@@ -32,7 +32,7 @@ Types are the Postgres types as created by the Drizzle migrations.
 | `users` | `id` | `text`, primary key | no | Target of `budgets.user_id` FK. Existence check for the token's `sub`. |
 | `users` | `email` | `text` | **yes** | Recipient of the over-budget email. Null for legacy accounts. |
 | `users` | `email_verified_at` | `timestamptz` | yes | Only verified addresses are emailed. |
-| `users` | `session_version` | `integer` | no | Only if revocation checking is adopted (spec Q23). |
+| `users` | `session_version` | `integer` | no | Compared with the token's `sv` claim on every request (spec Q23, decided). |
 | `users` | `deletion_requested_at` | `timestamptz` | yes | Alert worker skips users in the deletion grace period (spec Q11, decided). |
 | `categories` | `id` | `text`, primary key | no | Target of `budgets.category_id` FK. |
 | `categories` | `user_id` | `text` | no | Ownership check on create/reassign; scoping the tree walk. |
@@ -64,7 +64,8 @@ Behavior the API relies on that is not visible in the column list:
 | Ids are `text` (UUID strings generated in application code). | `crypto.randomUUID()` throughout `src/server`. |
 
 Query rules for shared tables (ADR 0002 §3): select only the columns above,
-never `SELECT *`; map rows to Pydantic models with `extra="ignore"`.
+never `SELECT *`. As built there are no row models for shared tables: the
+SQL names each column it reads, so added columns are never seen.
 
 ### What Node relies on from Python-owned tables
 

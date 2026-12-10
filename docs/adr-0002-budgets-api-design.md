@@ -93,8 +93,8 @@ Token details (full contract in
 - **Lifetime:** 300 seconds, with 30 seconds of clock skew. Python rejects a
   token whose `exp - iat` exceeds 300.
 - **Key:** a shared secret, `BUDGETS_TOKEN_SECRET`, at least 32 characters,
-  distinct from `SESSION_SECRET`. Both processes refuse to start in
-  production without it.
+  distinct from `SESSION_SECRET`. Node refuses to boot in production
+  without it; Python refuses to start without it in every environment.
 - **Transport:** `Authorization: Bearer <token>`; never a cookie, never a URL.
   The browser gets it from a server function; Node mints one itself for the
   GDPR export call.
@@ -174,7 +174,28 @@ Budgets API does not know plan names or plan details.
 - **Raw SQL means no compile-time check of queries.** The contract test and
   integration tests against a real Postgres carry that weight.
 
-## Open questions (not decided here)
+## As built
+
+Where the code differs from, or has since settled, the text above:
+
+- The API does not read `subscriptions`. The context section and decision 3
+  list it among the shared tables; decision 7 overrides that.
+- There are no Pydantic row models for shared tables. The SQL names each
+  shared column it reads, which gives the same protection against added
+  columns. The contract test of decision 3 is not written yet (spec R34).
+- Over the limit after a downgrade: existing budgets stay usable and only
+  creating is blocked (spec R18).
+- Deletion needs no knowledge of `budgets` in Node: the foreign keys
+  cascade.
+- The free-plan variable is `BILLING_FREE_MAX_BUDGETS`.
+- HS256 is hand-written on both sides, with no JWT library (`node:crypto`,
+  Python standard library).
+- The over-budget email is sent by a separate Python worker through Resend
+  (spec, "Alert worker").
+- The category tree is walked in SQL with a recursive CTE.
+- Still open: how the E2E suite reaches the Python API (spec Q24).
+
+## Open questions (as of the original decision)
 
 - Name of the Node-side env variable for the free-plan budget limit.
 - JWT implementation: a library (e.g. PyJWT and a Node equivalent) or

@@ -75,6 +75,14 @@ Node code (e.g. compliance export/delete) could not touch the Python-owned
 to the Drizzle-owned ones; there is no separate `budgets` schema. Ownership
 is per table (see [contracts/python-to-ts-owned-tables.md](contracts/python-to-ts-owned-tables.md)).
 
+*As built (the test migration has not happened yet):* Node's unit tests and
+the E2E server still run on in-memory PGlite (`TEST_MODE` wins over
+`DATABASE_URL` in `src/db/index.ts`), PGlite is still the fallback when
+`DATABASE_URL` is unset, and `pnpm run check` and CI need no Postgres. Only
+the Python tests run on real Postgres, in a throwaway database created per
+pytest session (`backend/tests/testdb.py`). Node-side tests reach budget
+data through a mock or fake of the API instead (spec Q24).
+
 **Alternatives considered for the test database:**
 
 - *Keep PGlite for `TEST_MODE`:* rejected, per the amendment above.
@@ -117,8 +125,10 @@ is per table (see [contracts/python-to-ts-owned-tables.md](contracts/python-to-t
 ## Open questions (not decided here)
 
 - Which side owns the `budgets` table migration, Drizzle or Python?
+  **Decided:** Python (ADR 0002 §5).
 - How the Python API authenticates the user. The session cookie is sealed by
-  the TanStack Start session code.
+  the TanStack Start session code. **Decided:** a short-lived token issued
+  by Node (ADR 0002 §6).
 - How the test database is provisioned and isolated per worker (created by
   test tooling vs. a fixed `finance_test` database; template cloning), and how
   CI provides Postgres. The *direction* (real Postgres, separate database) is

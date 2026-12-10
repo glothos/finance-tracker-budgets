@@ -14,8 +14,8 @@ user may have.
 
 | Part | Owner |
 |---|---|
-| Issuing (who the user is, their budget limit) | TypeScript: `resolveSessionUser()` in `src/server/session.ts` and `getEntitlements()` in `src/server/billing.server.ts` (`Entitlements` gains `maxBudgets: number \| null`). Exposed to the browser as a server function in a new `src/server/budgets.functions.ts`. |
-| Verifying | Python: one FastAPI dependency used by every budgets endpoint. |
+| Issuing (who the user is, their budget limit) | TypeScript: `resolveSessionUser()` in `src/server/session.ts` and `getEntitlements()` in `src/server/billing.server.ts` (`Entitlements` gains `maxBudgets: number \| null`). Issued in `src/server/budgets-token.server.ts` and exposed to the browser as the `getBudgetsToken` server function in `src/server/budgets.functions.ts`. |
+| Verifying | Python: one FastAPI dependency used by every budgets endpoint (`get_principal` in `backend/finance_backend/auth.py`). |
 | Claim set and signing key | Shared. A change needs both sides changed in the same release. |
 
 ## Fields
@@ -77,12 +77,12 @@ Issuing rules (Node):
 
 | Violation | Result |
 |---|---|
-| Missing, malformed, wrong signature, wrong `alg`, expired, wrong `iss`/`aud`, missing claim | Python: `401`, `code: "unauthorized"`. Same body for every reason; the reason goes to the log with the request id, never the token itself. |
+| Missing, malformed, wrong signature, wrong `alg`, expired, wrong `iss`/`aud`, missing claim | Python: `401`, `code: "unauthorized"`. Same body for every reason; the reason goes to the log, never the token itself. |
 | `maxBudgets` missing or not an integer `>= 0` or `null` | Python: `401`. Fails closed; never treated as unlimited. |
 | `sv` differs from `users.session_version` (session revoked by "log out everywhere", password change, etc.) | Python: `401`. The browser's next token request also fails at `resolveSessionUser()`, so the user is sent to log in. |
 | `sub` has no `users` row (account hard-deleted) | Python: `401`. |
 | Node signs with a different secret than Python verifies with | Every budgets request is `401`. The Budgets page must show an error state, not a login redirect loop: the session itself is still valid. |
-| `BUDGETS_TOKEN_SECRET` unset or shorter than 32 characters | Both processes refuse to start in production (same policy as `SESSION_SECRET` in `src/server/env.ts`). |
+| `BUDGETS_TOKEN_SECRET` unset or shorter than 32 characters | Node refuses to boot in production and uses a development fallback elsewhere (same policy as `SESSION_SECRET` in `src/server/env.ts`). Python has no fallback and refuses to start in every environment. |
 | Node puts a stale `maxBudgets` in the token | Not detectable by Python. The user keeps the old limit for at most the token lifetime. Accepted (ADR 0002). |
 | A plan tier is added on the TS side | No Python change. The tier's `maxBudgets` in `entitlementsForPlan()` reaches Python as a number. |
 | Token leaked | Usable for at most 5 minutes, only against the Budgets API, only for that user, and only until the user's session is revoked. |
@@ -104,6 +104,7 @@ Issuing rules (Node):
 
 ## Open
 
-- `backend/pyproject.toml` has no JWT library. Either add one (e.g. PyJWT) or
-  verify HS256 by hand with the standard library; the Node side needs the
-  same choice (`package.json` has none either).
+- ~~JWT library or hand-written HS256.~~ **Decided:** no JWT library on
+  either side. Node signs with `node:crypto`; Python verifies with the
+  standard library (`hmac`, `hashlib`), because the contract is stricter
+  than common libraries' defaults.

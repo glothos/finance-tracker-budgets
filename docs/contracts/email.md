@@ -46,7 +46,7 @@ Claim record, `budget_alerts`:
 |---|---|---|
 | `budget_id` | `text`, FK → `budgets(id)` `ON DELETE CASCADE` | With `period`, the primary key: this is the idempotency key of the email. |
 | `period` | `date` | First day of the month the alert belongs to (database check). |
-| `spent_minor` | `integer` | Spent at the moment the alert was claimed. See spec G1 (should be `bigint`). |
+| `spent_minor` | `bigint` (since `0002`, spec G1) | Spent at the moment the alert was claimed. |
 | `limit_minor` | `integer` | Limit at that moment. |
 | `created_at` | `timestamptz` | When the alert was claimed. |
 | `sent_at` | `timestamptz`, nullable | Null until the provider accepted the message. |
@@ -62,7 +62,7 @@ Inputs needed to build the message:
 | Link | `APP_BASE_URL` + the Budgets page path | Same base URL Node uses for its email links. |
 | Language | — | No stored locale exists (spec G6). English. |
 
-Message (**proposed**):
+Message (implemented in `build_message`, `backend/finance_backend/worker.py`):
 
 | Field | Content |
 |---|---|
@@ -78,7 +78,7 @@ Sequence (the same for either sender):
 3. Only if that insert created the row: send.
 4. On provider success: set `sent_at`.
 5. On failure: leave `sent_at` NULL, log the budget id and period (no
-   amounts, no address), and do not fail the request that triggered the check.
+   amounts, no address), and do not fail the worker run.
 6. A retry picks rows with `sent_at IS NULL` for the **current** period and
    repeats 3–5 under a lock on the row (spec G3).
 
@@ -105,9 +105,9 @@ bearer token; the endpoint is not reachable from the browser.
 |---|---|
 | The check runs twice for the same budget and month | The second insert conflicts and sends nothing. One email. |
 | Two checks run concurrently | One insert wins; the other sees no inserted row and sends nothing. One email. |
-| The provider fails | Row exists with `sent_at` NULL. The user's request still succeeds. A retry sends it. |
+| The provider fails | Row exists with `sent_at` NULL. The worker run still completes. The next run retries it. |
 | Python crashes after the provider accepted the message but before `sent_at` is written | The worker sends the claim key (`budget-alert/<budget_id>/<period>`) as Resend's `Idempotency-Key`, so a retry within Resend's key window is dropped by Resend: one email. A retry after the window sends a second email (spec Q27, decided, accepted for v1). |
-| Two retries run at once | Both see `sent_at IS NULL` and both send, unless the retry locks the row (spec G3). |
+| Two retries run at once | The retry holds `FOR UPDATE SKIP LOCKED` on the row across the send (spec G3, option a), so the second one skips it. One email. |
 | The email is sent before the claim row is inserted | Duplicates on every check. The order in the sequence is the contract. |
 | A retry sends an alert for a past month | The user gets a stale "over budget" email weeks later. Retries are limited to the current period. |
 | The budget is removed between claim and send | The claim row is gone (cascade). The sender must re-read the row and skip if it is missing. |
@@ -127,7 +127,7 @@ bearer token; the endpoint is not reachable from the browser.
 | `backend/tests/test_alerts.py::test_failed_send_leaves_sent_at_null_and_retry_sends_once` (spec R30) | Python | done |
 | `backend/tests/test_alerts.py::test_orphan_budget_never_alerts` (spec R31) | Python | done |
 | `backend/tests/test_alerts.py::test_no_alert_without_verified_email` (spec R32) | Python | done |
-| `backend/tests/test_alerts.py::test_message_has_to_subject_text_and_no_amount_in_subject` — the message handed to the sender is exactly `{to, subject, text}` | Python | done |
+| `backend/tests/test_alerts.py::test_message_goes_to_the_verified_address_without_amounts_in_the_subject` and `backend/tests/test_email_sender.py::test_message_is_exactly_to_subject_text` — the message handed to the sender is exactly `{to, subject, text}` | Python | done |
 | `backend/tests/test_alerts.py::test_logs_carry_no_amounts_or_addresses` | Python | done |
 | These Python tests use a fake sender injected into the check. They prove the claim logic, not delivery. | | |
 | `tests/e2e/budgets.spec.ts` — spending over a budget produces exactly one email, and a second transaction in the same month produces no second one | E2E | blocked: `/test-emails` cannot see Python-sent mail; needs a Python capture mode, the worker running under Playwright (spec Q30) and E2E access to the Python API (spec Q24) |

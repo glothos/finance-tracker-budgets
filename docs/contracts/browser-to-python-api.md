@@ -8,7 +8,7 @@ functions (ADR 0001, decision 1: no proxying through server functions).
 - **Decided:** the API has its own origin, separate from the app's (spec
   Q15). The browser reaches it cross-origin, with CORS; there is no reverse
   proxy in front of both processes.
-- **Proposed:** paths, headers and the error body. The endpoint and
+- **Implemented:** paths, headers and the error body. The endpoint and
   error definitions live in the [spec](../budgets-api-spec.md#endpoints) and
   are not repeated here.
 
@@ -27,7 +27,7 @@ functions (ADR 0001, decision 1: no proxying through server functions).
 
 Origin (**decided**, spec Q15): the API's own origin, `BUDGETS_API_PUBLIC_URL`
 (`scheme://host[:port]`, no path), separate from the app's origin. Path
-(**proposed**): prefix `/budgets-api/v1`, so a URL is
+(**implemented**): prefix `/budgets-api/v1`, so a URL is
 `BUDGETS_API_PUBLIC_URL + "/budgets-api/v1/budgets"`. Because the call is
 cross-origin, three things must agree (see "When it is violated" below):
 
@@ -57,7 +57,7 @@ Response:
 | Budget | `id`, `category_id` (string or null), `limit_minor`, `spent_minor`, `remaining_minor`, `over_budget` |
 | List wrapper | `period` (`YYYY-MM-01`), `max_budgets` (integer or null), `budgets` |
 | Error | `type`, `title`, `status`, `detail`, `instance`, `error`, `code`, and `limit` / `errors` where applicable |
-| `Cache-Control` | `no-store` on every authenticated response (financial data). |
+| `Cache-Control` | Not set by the API today. The client asks for `cache: "no-store"` on every request (`src/lib/budgets-client.ts`). A `no-store` response header for financial data is still to be added. |
 
 Client rules (TypeScript side of the contract):
 
@@ -84,7 +84,7 @@ Client rules (TypeScript side of the contract):
 
 | Violation | Result |
 |---|---|
-| API origin missing from the page's `connect-src` | The browser refuses the request before it is sent (CSP violation in the console); the client sees a network error. This is the state today: the CSP is `connect-src 'self' ws: wss:` (`src/lib/http-security.ts`). |
+| API origin missing from the page's `connect-src` | The browser refuses the request before it is sent (CSP violation in the console); the client sees a network error. Without `BUDGETS_API_PUBLIC_URL` the CSP stays `connect-src 'self' ws: wss:` (`src/lib/http-security.ts`). |
 | App origin missing from `CORS_ORIGINS` (or wrong scheme/port) | The preflight gets no CORS headers, so the browser never sends the actual request; the client sees a network error and nothing is written. The default `http://localhost:3000` only fits development. |
 | `BUDGETS_API_PUBLIC_URL` unset, or different from where the API is exposed | The client calls the wrong host: network errors, or CSP and actual host disagree. |
 | `BUDGETS_API_PUBLIC_URL` set to the server-to-server `BUDGETS_API_URL` value (e.g. an internal `http://budgets:8000`) | The browser cannot resolve or reach the host. The two variables are separate on purpose ([shared-config.md](shared-config.md)). |
