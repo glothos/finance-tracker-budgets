@@ -101,9 +101,14 @@ class EmailSettings(BaseSettings):
     """What the alert worker needs to send the over-budget email
     (docs/contracts/email.md, spec Q29). The API does not read these.
 
-    `console` (default) never sends; `resend` requires the key and the From
-    address, so a misconfigured worker fails at startup, not on the first
-    alert of the month. Node's `EMAIL_FROM` is never read.
+    `ALERT_EMAIL_PROVIDER` has no default and must be set explicitly. The
+    Python side has no notion of "production", so an unset mode cannot be
+    told apart from a production worker missing its config; defaulting to
+    `console` there would print recipients' addresses and amounts to the
+    worker's stdout instead of sending. `console` never sends; `resend`
+    requires the key, the From address and APP_BASE_URL. The worker checks
+    these when it opens (`worker._pool`), so a misconfigured worker refuses
+    to start. Node's `EMAIL_FROM` is never read.
     """
 
     model_config = SettingsConfigDict(
@@ -113,7 +118,8 @@ class EmailSettings(BaseSettings):
         hide_input_in_errors=True,
     )
 
-    alert_email_provider: Literal["console", "resend"] = "console"
+    # Required, no default: see the class docstring.
+    alert_email_provider: Literal["console", "resend"]
     resend_api_key: SecretStr | None = None
     alert_email_from: str | None = None
     # Base of the link in the email, never requested by the worker. Same

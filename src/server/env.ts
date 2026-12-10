@@ -21,6 +21,7 @@ const envSchema = z.object({
   NODE_ENV: z.string().optional(),
   SESSION_SECRET: z.string().optional(),
   BUDGETS_TOKEN_SECRET: z.string().optional(),
+  BUDGETS_API_URL: z.string().optional(),
   AI_PROVIDER: z.string().optional(),
   AI_API_KEY: z.string().optional(),
   AI_BASE_URL: z.string().optional(),
@@ -58,6 +59,11 @@ export interface ValidatedEnv {
   /** HS256 key for the Budgets API token (docs/contracts/ts-to-python-token.md).
    * Shared with the Python API; must differ from sessionSecret. */
   budgetsTokenSecret: string;
+  /** Server-to-server base URL of the Python Budgets API, no trailing slash
+   * (docs/contracts/shared-config.md). Used for the GDPR export (spec E5).
+   * null = not configured: TEST_MODE answers with an empty stub, anywhere
+   * else every data export fails. Required in production. */
+  budgetsApiUrl: string | null;
   email: {
     /** "console" logs emails to stdout (dev); "test" captures them in memory
      * for E2E assertions; "resend" sends via the Resend API. */
@@ -195,6 +201,27 @@ export function validateEnv(raw: Record<string, string | undefined>): ValidatedE
     throw new Error("BUDGETS_TOKEN_SECRET must differ from SESSION_SECRET.");
   }
 
+  // Budgets API base URL for the GDPR export call. Fail closed in
+  // production: without it every data export would fail (or, worse, lack
+  // budgets). A production build run under TEST_MODE (E2E) uses the stub.
+  let budgetsApiUrl: string | null = null;
+  if (parsed.BUDGETS_API_URL) {
+    let url: URL | null = null;
+    try {
+      url = new URL(parsed.BUDGETS_API_URL);
+    } catch {
+      url = null;
+    }
+    if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) {
+      throw new Error(
+        "BUDGETS_API_URL must be an http(s) URL, e.g. http://budgets:8000.",
+      );
+    }
+    budgetsApiUrl = parsed.BUDGETS_API_URL.replace(/\/+$/, "");
+  } else if (isProduction && !isTestMode) {
+    throw new Error("BUDGETS_API_URL must be set in production. Refusing to boot.");
+  }
+
   // AI provider: explicit AI_PROVIDER wins; otherwise an API key implies the
   // hosted backend and a bare base URL implies self-hosted llama.cpp.
   let aiProvider: "openrouter" | "llamacpp";
@@ -271,6 +298,7 @@ export function validateEnv(raw: Record<string, string | undefined>): ValidatedE
     captchaEnabled: parsed.CAPTCHA_ENABLED === "1",
     sessionSecret,
     budgetsTokenSecret,
+    budgetsApiUrl,
     email: {
       provider: emailProvider,
       resendApiKey: parsed.RESEND_API_KEY,

@@ -91,14 +91,15 @@ Issuing rules (Node):
 
 | Test | Side | State |
 |---|---|---|
-| `backend/tests/test_auth_token.py::test_request_without_valid_token_is_401` (spec R1) | Python | planned |
-| `backend/tests/test_auth_token.py::test_invalid_max_budgets_claim_is_401` — missing, `-1`, `1.5`, `true`, `"3"` are rejected; `0`, `3` and `null` are accepted | Python | planned |
-| `backend/tests/test_auth_token.py::test_token_for_deleted_user_is_401` (spec R3) | Python | planned |
-| `backend/tests/test_auth_token.py::test_stale_session_version_is_401` — a valid token is rejected once `users.session_version` is incremented | Python | planned |
-| `backend/tests/test_auth_token.py::test_alg_none_and_overlong_lifetime_are_rejected` | Python | planned |
-| `tests/budgets-token.test.ts` — issued token has exactly the claims above, `exp - iat == 300`, `sv` equals `users.session_version`, `maxBudgets` equals `getEntitlements().maxBudgets` for free / pro / `past_due` / canceled, no token without a valid session | TS (Vitest) | planned |
-| **Cross-language fixture:** `docs/contracts/fixtures/budgets-token.json` holding a secret, a fixed clock, a claim set and the expected compact token. The TS test asserts Node produces it; the Python test asserts Python accepts it. This is the only test that fails when one side changes the format alone. | Both | planned |
-| `tests/env.test.ts` — production refuses to boot without a strong `BUDGETS_TOKEN_SECRET` | TS (Vitest) | planned (file exists, case does not) |
+| `backend/tests/test_auth_token.py::test_request_without_valid_token_is_401` (spec R1) | Python | exists |
+| `backend/tests/test_auth_token.py::test_invalid_max_budgets_claim_is_401` — missing, `-1`, `1.5`, `true`, `"3"` are rejected; `0`, `3` and `null` are accepted | Python | exists |
+| `backend/tests/test_auth_token.py::test_token_for_deleted_user_is_401` (spec R3) | Python | exists |
+| `backend/tests/test_auth_token.py::test_stale_session_version_is_401` — a valid token is rejected once `users.session_version` is incremented | Python | exists |
+| `backend/tests/test_auth_token.py::test_alg_none_and_overlong_lifetime_are_rejected` | Python | exists |
+| `tests/budgets-token.test.ts` — issued token has exactly the claims above, `exp - iat == 300`, `sv` equals `users.session_version`, `maxBudgets` equals `getEntitlements().maxBudgets` for free / pro / `past_due` / canceled, no token without a valid session | TS (Vitest) | exists |
+| **Cross-language fixture:** `docs/contracts/fixtures/budgets-token.json` holding a secret, a fixed clock, a claim set and the expected compact token. The TS test asserts Node produces it; the Python test asserts Python accepts it. This is the only test that fails when one side changes the format alone. | Both | exists (`tests/budgets-token.test.ts`, `backend/tests/test_auth_token.py`) |
+| `tests/env.test.ts` — production refuses to boot without a strong `BUDGETS_TOKEN_SECRET` | TS (Vitest) | exists |
+| `tests/budgets-export.test.ts` — the E5 call carries a token for the exporting user (`sub`, `sv`, `iss`, `aud`), verified independently by the mock API; a token signed with another key is rejected (`401`) and fails the export; the token never appears in the error | TS (Vitest) | done |
 | `tests/e2e/budgets.spec.ts` — signed-in user sees budgets; after "log out everywhere" the Budgets page stops working immediately | E2E | blocked (spec Q24: E2E cannot reach the Python API yet) |
 
 ## Open

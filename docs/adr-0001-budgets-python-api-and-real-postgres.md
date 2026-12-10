@@ -67,7 +67,13 @@ runtime paths once the test migration is done.
 `TEST_MODE`. That was reversed because a Python process cannot reach
 in-memory PGlite, so the Budgets API could not be covered by E2E tests, and
 Node code (e.g. compliance export/delete) could not touch the Python-owned
-`budgets` tables in tests.
+`budgets` and `budget_alerts` tables in tests.
+
+*Clarified (as built):* both sides share one database **and one schema,
+`public`**. The Python-owned tables (`budgets`, `budget_alerts`,
+`budget_alert_runs`, `python_migrations`) and Procrastinate's tables sit next
+to the Drizzle-owned ones; there is no separate `budgets` schema. Ownership
+is per table (see [contracts/python-to-ts-owned-tables.md](contracts/python-to-ts-owned-tables.md)).
 
 **Alternatives considered for the test database:**
 
@@ -106,7 +112,7 @@ Node code (e.g. compliance export/delete) could not touch the Python-owned
 - The Budgets API must reproduce what the Node side already enforces:
   per-user data scoping and plan entitlements (the free-plan limit).
 - Budgets are user data, so the compliance export and account-deletion code
-  (`src/server/compliance.server.ts`) must cover the new table.
+  (`src/server/compliance.server.ts`) must cover the new tables.
 
 ## Open questions (not decided here)
 

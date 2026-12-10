@@ -33,11 +33,11 @@ can be right on one side and wrong on the other with no error.
 | Variable | Read by | The other side depends on it because |
 |---|---|---|
 | `BILLING_FREE_MAX_BUDGETS` (default `3`, positive integer) | Node (`env.billing.freeMaxBudgets` → `Entitlements.maxBudgets`) | Python enforces the number, received as the token's `maxBudgets` claim. Python has no limit setting of its own. |
-| `BUDGETS_API_URL` *(proposed)* | Node | Server-to-server base URL for the GDPR export call. Not needed by the browser if the API is same-origin. |
+| `BUDGETS_API_URL` | Node | Server-to-server base URL (`http(s)://host[:port]`, no path) for the GDPR export call (spec E5). Required in production. Unset in `TEST_MODE`: Node answers the export call with an in-process empty stub (no Python API under E2E, spec Q24). Unset anywhere else: every data export fails. Not needed by the browser if the API is same-origin. |
 | `APP_BASE_URL` | Node (email links, required in production); Python alert worker (`EmailSettings`, link in the over-budget email) | Same value on both sides, set separately (repo-root `.env.local` / `backend/.env`). Text only: the worker never requests it. Python requires it when `ALERT_EMAIL_PROVIDER=resend`; in console mode it falls back to Node's development default `http://localhost:3000`. |
 | `EMAIL_FROM` | Node | Python sends the over-budget email itself through Resend ([email.md](email.md)). Python reads `ALERT_EMAIL_FROM` instead and never falls back to this; set both to the same address (spec Q29, decided). |
 | `RESEND_API_KEY` | Node (`EMAIL_PROVIDER=resend`); Python alert worker (`ALERT_EMAIL_PROVIDER=resend`, spec Q29) | Same variable name on both sides, set separately (repo-root `.env.local` / `backend/.env`). May be the same key or a separate Resend key. |
-| `ALERT_EMAIL_FROM`, `ALERT_EMAIL_PROVIDER` | Python (alert worker, `EmailSettings`) | Not read by Node. `ALERT_EMAIL_PROVIDER=console` (default) never sends; `resend` requires `RESEND_API_KEY` and `ALERT_EMAIL_FROM`. |
+| `ALERT_EMAIL_FROM`, `ALERT_EMAIL_PROVIDER` | Python (alert worker, `EmailSettings`) | Not read by Node. `ALERT_EMAIL_PROVIDER` is required, no default: the worker refuses to start without it. `console` never sends (prints to stdout, development only); `resend` requires `RESEND_API_KEY`, `ALERT_EMAIL_FROM` and `APP_BASE_URL`. |
 | `BILLING_FREE_MAX_ACCOUNTS`, Stripe variables | Node | Not shared. Listed to make clear that Python does not read them; only the resolved budget limit arrives in the token. |
 
 ### Constants duplicated in code
@@ -75,9 +75,10 @@ can be right on one side and wrong on the other with no error.
 |---|---|---|
 | `tests/env.test.ts` — existing cases for `SESSION_SECRET`, email and billing config | TS (Vitest) | exists |
 | `tests/env.test.ts` — `BUDGETS_TOKEN_SECRET` required and strong in production, differs from `SESSION_SECRET`, dev fallback; `BILLING_FREE_MAX_BUDGETS` default 3, rejects `0`, `-1`, `1.5`, `abc` | TS (Vitest) | exists |
-| `tests/env.test.ts` — `BUDGETS_API_URL` parsed | TS (Vitest) | planned |
+| `tests/env.test.ts` — `BUDGETS_API_URL` parsed (http(s) only, trailing slashes dropped), required in production unless `TEST_MODE` | TS (Vitest) | exists |
+| `backend/tests/test_worker_startup.py` (spec R45) and `test_email_sender.py::test_provider_has_no_default` — the worker refuses to start without an explicit `ALERT_EMAIL_PROVIDER`, or with `resend` but no key; starts with explicit `console` or complete `resend` | Python | done |
 | `backend/tests/test_settings.py` — `backend/.env` by absolute path; environment overrides the file; secret required and `>= 32` characters; `DATABASE_URL` must be postgres; values never echoed in errors; app refuses to start on invalid settings | Python | exists |
 | Cross-language token fixture ([ts-to-python-token.md](ts-to-python-token.md)) — proves both sides derive the same signature from the same secret | Both | exists (`tests/budgets-token.test.ts`, `backend/tests/test_auth_token.py`) |
-| `backend/tests/test_budgets_api.py::test_spent_covers_only_current_month` (spec R23), run with the database session `TimeZone` set to a non-UTC zone and the clock near a month boundary | Python | planned |
+| `backend/tests/test_budgets_spent.py::test_spent_covers_only_current_month` (spec R23) and `::test_month_is_decided_in_utc_not_the_database_timezone` (non-UTC session `TimeZone`, clock near a month boundary) | Python | exists |
 | `tests/env-example.test.ts` — every variable named in `src/server/env.ts` appears in `.env.example`, and every field of the Python `Settings` appears in `backend/.env.example` | TS (Vitest) | planned |
 | `tests/e2e/budgets.spec.ts` — the limit shown in the "limit reached" message equals the `limit` in the API's error (no upsell UI, spec Q28) | E2E | blocked (spec Q24) |

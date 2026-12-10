@@ -3,6 +3,11 @@ import { strToU8, zipSync } from "fflate";
 import { db, schema } from "#/db";
 import { formatMinor } from "#/lib/money";
 import { m } from "#/paraglide/messages";
+import {
+  BudgetsExportUnavailableError,
+  fetchBudgetsExport,
+  type BudgetsExportOptions,
+} from "#/server/budgets-export.server";
 import { sendEmail } from "#/server/email";
 import { env } from "#/server/env";
 import { getLogger } from "#/server/logger";
@@ -42,13 +47,26 @@ export function toCsv(
     .join("\n");
 }
 
+export interface ExportOptions {
+  /** How to reach the Budgets API; defaults come from env. */
+  budgets?: BudgetsExportOptions;
+}
+
 /**
  * Collect everything the app stores about a user. The receipt image BYTES are
  * returned separately from the JSON document so the zip builder can store
  * them as files.
+ *
+ * Budgets and their alert history live in the Python Budgets API's tables and
+ * come from its export endpoint (spec E5), never from the tables directly.
+ * If they cannot be fetched this throws BudgetsExportUnavailableError: the
+ * export fails rather than silently lacking budgets.
  */
-export async function collectUserExport(userId: string) {
-  const [user] = await db
+export async function collectUserExport(
+  userId: string,
+  opts: ExportOptions = {},
+) {
+  const [userRow] = await db
     .select({
       id: schema.users.id,
       username: schema.users.username,
@@ -56,11 +74,21 @@ export async function collectUserExport(userId: string) {
       email_verified_at: schema.users.email_verified_at,
       created_at: schema.users.created_at,
       deletion_requested_at: schema.users.deletion_requested_at,
+      session_version: schema.users.session_version,
     })
     .from(schema.users)
     .where(eq(schema.users.id, userId))
     .limit(1);
-  if (!user) throw new Error(`export: user not found`);
+  if (!userRow) throw new Error(`export: user not found`);
+  // session_version is only needed for the budgets token, not exported.
+  const { session_version, ...user } = userRow;
+
+  // First, so an unavailable Budgets API fails the export before the rest
+  // of the work is done.
+  const budgetsExport = await fetchBudgetsExport(
+    { id: userId, session_version },
+    opts.budgets,
+  );
 
   const accounts = await db
     .select()
@@ -123,6 +151,8 @@ export async function collectUserExport(userId: string) {
     receiptItems,
     aiUsage,
     subscription: subscription ?? null,
+    budgets: budgetsExport.budgets,
+    budgetAlerts: budgetsExport.budget_alerts,
   };
 }
 
@@ -130,8 +160,11 @@ export async function collectUserExport(userId: string) {
  * Build the export zip: export.json (everything), per-table CSVs for the
  * tabular data, and the original receipt images under receipts/.
  */
-export async function buildExportZip(userId: string): Promise<Uint8Array> {
-  const data = await collectUserExport(userId);
+export async function buildExportZip(
+  userId: string,
+  opts: ExportOptions = {},
+): Promise<Uint8Array> {
+  const data = await collectUserExport(userId, opts);
 
   const files: Record<string, Uint8Array | [Uint8Array, { level: 0 }]> = {};
 
@@ -158,6 +191,8 @@ export async function buildExportZip(userId: string): Promise<Uint8Array> {
         })),
         aiUsage: data.aiUsage,
         subscription: data.subscription,
+        budgets: data.budgets,
+        budgetAlerts: data.budgetAlerts,
       },
       null,
       2,
@@ -252,6 +287,59 @@ export async function buildExportZip(userId: string): Promise<Uint8Array> {
     ),
   );
 
+  const categoryName = (categoryId: string | null | undefined) =>
+    data.categories.find((c) => c.id === categoryId)?.name;
+  const budgetCategoryId = (budgetId: string) =>
+    data.budgets.find((b) => b.id === budgetId)?.category_id;
+  files["budgets.csv"] = strToU8(
+    toCsv(
+      [
+        "id",
+        "category",
+        "category_id",
+        "limit",
+        "limit_minor",
+        "created_at",
+        "updated_at",
+      ],
+      data.budgets.map((b) => [
+        b.id,
+        categoryName(b.category_id),
+        b.category_id,
+        formatMinor(b.limit_minor),
+        b.limit_minor,
+        b.created_at,
+        b.updated_at,
+      ]),
+    ),
+  );
+  files["budget_alerts.csv"] = strToU8(
+    toCsv(
+      [
+        "budget_id",
+        "category",
+        "period",
+        "spent",
+        "spent_minor",
+        "limit",
+        "limit_minor",
+        "created_at",
+        "sent_at",
+      ],
+      data.budgetAlerts.map((a) => [
+        a.budget_id,
+        categoryName(budgetCategoryId(a.budget_id)),
+        a.period,
+        formatMinor(a.spent_minor),
+        a.spent_minor,
+        formatMinor(a.limit_minor),
+        a.limit_minor,
+        a.created_at,
+        a.sent_at,
+      ]),
+    ),
+  );
+
   // Receipt images: stored uncompressed (JPEG/PNG don't compress further).
   for (const receipt of data.receipts) {
     if (!receipt.image_path) continue;
@@ -264,6 +352,43 @@ export async function buildExportZip(userId: string): Promise<Uint8Array> {
   }
 
   return zipSync(files);
+}
+
+/**
+ * The HTTP response of the export download (`GET /api/export-data`): the zip
+ * as an uncacheable attachment, or `503` with no zip when the Budgets API is
+ * unavailable. Other errors propagate.
+ */
+export async function exportDataResponse(
+  userId: string,
+  opts: ExportOptions = {},
+): Promise<Response> {
+  let zip: Uint8Array;
+  try {
+    zip = await buildExportZip(userId, opts);
+  } catch (error) {
+    if (!(error instanceof BudgetsExportUnavailableError)) throw error;
+    getLogger().error(
+      { err: error, userId },
+      "data export failed: Budgets API unavailable",
+    );
+    return new Response(m.settings_export_unavailable(), {
+      status: 503,
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Retry-After": "60",
+      },
+    });
+  }
+  const date = new Date().toISOString().slice(0, 10);
+  return new Response(new Uint8Array(zip), {
+    headers: {
+      "Content-Type": "application/zip",
+      "Content-Disposition": `attachment; filename="finance-tracker-export-${date}.zip"`,
+      "Cache-Control": "no-store",
+    },
+  });
 }
 
 function imageExt(imagePath: string): string {

@@ -113,7 +113,7 @@ bearer token; the endpoint is not reachable from the browser.
 | The budget is removed between claim and send | The claim row is gone (cascade). The sender must re-read the row and skip if it is missing. |
 | The user has no verified email | No row, no email. If they verify later in the same month, the alert is sent then. |
 | The user is hard-deleted | Rows cascade away. Nothing to send. |
-| The email is sent in the wrong provider mode (e.g. Python uses Resend while Node is in `TEST_MODE`) | Real emails from a test run. Python's mode (`ALERT_EMAIL_PROVIDER`, default `console`) must never be `resend` in development or tests; this is the main risk of A. |
+| The email is sent in the wrong provider mode (e.g. Python uses Resend while Node is in `TEST_MODE`) | Real emails from a test run. Python's mode (`ALERT_EMAIL_PROVIDER`, required, no default) must never be `resend` in development or tests; this is the main risk of A. |
 | Amounts or the address are written to logs | Violates the logging rule shared with `compliance.server.ts`: ids and counts only. |
 | The sender uses a different `EMAIL_FROM` than Node | Deliverability and trust problems; mail from two identities for one product. |
 
@@ -131,7 +131,9 @@ bearer token; the endpoint is not reachable from the browser.
 | `backend/tests/test_alerts.py::test_logs_carry_no_amounts_or_addresses` | Python | done |
 | These Python tests use a fake sender injected into the check. They prove the claim logic, not delivery. | | |
 | `tests/e2e/budgets.spec.ts` — spending over a budget produces exactly one email, and a second transaction in the same month produces no second one | E2E | blocked: `/test-emails` cannot see Python-sent mail; needs a Python capture mode, the worker running under Playwright (spec Q30) and E2E access to the Python API (spec Q24) |
-| `backend/tests/test_email_sender.py` (spec R39) — Resend request uses `ALERT_EMAIL_FROM` and the claim key as `Idempotency-Key`; console/test mode makes no HTTP call | Python | done |
+| `backend/tests/test_email_sender.py` (spec R39) — Resend request uses `ALERT_EMAIL_FROM` and the claim key as `Idempotency-Key`; console/test mode makes no HTTP call; `ALERT_EMAIL_PROVIDER` has no default | Python | done |
+| `backend/tests/test_worker_startup.py` (spec R45) — the worker refuses to start without an explicit mode | Python | done |
+| `backend/tests/test_user_deletion.py::test_after_worker_run_and_delete_no_user_id_or_email_survives` (spec R44) — a real worker run (Procrastinate job) logs no user id or address, and the job holds only the timestamp | Python | done |
 
 ## Open
 

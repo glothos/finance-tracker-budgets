@@ -16,7 +16,30 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+    "ruff>=0.17.6",
 ]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "B",    # flake8-bugbear
+    "UP",   # pyupgrade
+    "SIM",  # flake8-simplify
+    "C4",   # flake8-comprehensions
+    "PT",   # flake8-pytest-style
+    "RUF",  # ruff-specific
+]
+
+[tool.ruff.lint.isort]
+# Tests import these by bare name (pytest `pythonpath = ["."]` + rootdir conftest).
+known-first-party = ["finance_backend", "conftest", "testdb"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

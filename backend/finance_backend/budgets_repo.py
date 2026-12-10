@@ -10,7 +10,7 @@ from __future__ import annotations
 from psycopg import AsyncConnection
 from psycopg.rows import DictRow
 
-from finance_backend.models import BudgetRow
+from finance_backend.models import BudgetRow, ExportAlert, ExportBudget
 from finance_backend.periods import Month
 
 Conn = AsyncConnection[DictRow]
@@ -157,3 +157,25 @@ async def delete_budget(conn: Conn, user_id: str, budget_id: str) -> bool:
         "DELETE FROM budgets WHERE id = %s AND user_id = %s RETURNING id", (budget_id, user_id)
     )
     return await cur.fetchone() is not None
+
+
+async def export_budgets(conn: Conn, user_id: str) -> list[ExportBudget]:
+    """Every budget of the user, orphans included, stored columns only."""
+    cur = await conn.execute(
+        "SELECT id, category_id, limit_minor, created_at, updated_at"
+        " FROM budgets WHERE user_id = %s ORDER BY created_at, id",
+        (user_id,),
+    )
+    return [ExportBudget.model_validate(row) for row in await cur.fetchall()]
+
+
+async def export_alerts(conn: Conn, user_id: str) -> list[ExportAlert]:
+    """Alert history of the user's budgets. `budget_alerts` has no user_id
+    (G12), so it is scoped through `budgets`."""
+    cur = await conn.execute(
+        "SELECT a.budget_id, a.period, a.spent_minor, a.limit_minor, a.created_at, a.sent_at"
+        " FROM budget_alerts a JOIN budgets b ON b.id = a.budget_id"
+        " WHERE b.user_id = %s ORDER BY a.period, a.budget_id",
+        (user_id,),
+    )
+    return [ExportAlert.model_validate(row) for row in await cur.fetchall()]

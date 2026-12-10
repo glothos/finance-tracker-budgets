@@ -24,7 +24,7 @@ import hmac
 import json
 import uuid
 from collections.abc import Iterator
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 import psycopg
@@ -41,6 +41,7 @@ SECRET = "test-secret-that-is-at-least-32-characters-long"
 NOW = 1_800_000_000  # fixed clock, seconds
 ME = "/budgets-api/v1/budgets/me"
 BUDGETS = "/budgets-api/v1/budgets"
+EXPORT = "/budgets-api/v1/export"
 APP_ORIGIN = "http://localhost:3000"
 
 _DIGESTS = {"HS256": hashlib.sha256, "HS384": hashlib.sha384, "HS512": hashlib.sha512}
@@ -239,22 +240,39 @@ class Seed:
             self.conn.execute(f"DELETE FROM {table} WHERE user_id = %s", (user_id,))
         self.conn.execute("DELETE FROM users WHERE id = %s", (user_id,))
 
-    def budget_row(self, user_id: str, category_id: str | None, limit_minor: int) -> str:
+    def budget_row(
+        self,
+        user_id: str,
+        category_id: str | None,
+        limit_minor: int,
+        *,
+        budget_id: str | None = None,
+        created_at: datetime | None = None,
+    ) -> str:
         """A budget inserted directly, bypassing the plan limit (e.g. a user who
-        created them while on Pro, then downgraded)."""
-        budget_id = new_id()
+        created them while on Pro, then downgraded). `created_at` defaults to
+        the column default (now())."""
+        budget_id = budget_id or new_id()
         self.conn.execute(
-            "INSERT INTO budgets (id, user_id, category_id, limit_minor)"
-            " VALUES (%s, %s, %s, %s)",
-            (budget_id, user_id, category_id, limit_minor),
+            "INSERT INTO budgets (id, user_id, category_id, limit_minor, created_at,"
+            " updated_at) VALUES (%s, %s, %s, %s, COALESCE(%s, now()), COALESCE(%s, now()))",
+            (budget_id, user_id, category_id, limit_minor, created_at, created_at),
         )
         return budget_id
 
-    def alert(self, budget_id: str, period: date) -> None:
+    def alert(
+        self,
+        budget_id: str,
+        period: date,
+        *,
+        spent_minor: int = 1,
+        limit_minor: int = 1,
+        sent_at: datetime | None = None,
+    ) -> None:
         self.conn.execute(
-            "INSERT INTO budget_alerts (budget_id, period, spent_minor, limit_minor)"
-            " VALUES (%s, %s, 1, 1)",
-            (budget_id, period),
+            "INSERT INTO budget_alerts (budget_id, period, spent_minor, limit_minor, sent_at)"
+            " VALUES (%s, %s, %s, %s, %s)",
+            (budget_id, period, spent_minor, limit_minor, sent_at),
         )
 
     def budget_ids(self, user_id: str) -> set[str]:

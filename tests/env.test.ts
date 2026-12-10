@@ -33,6 +33,7 @@ describe("env validation", () => {
       NODE_ENV: "production",
       SESSION_SECRET: STRONG_SECRET,
       BUDGETS_TOKEN_SECRET: STRONG_BUDGETS_SECRET,
+      BUDGETS_API_URL: "http://budgets:8000",
       ...PROD_EMAIL_ENV,
     });
     expect(env.isProduction).toBe(true);
@@ -45,6 +46,7 @@ describe("env validation", () => {
     const base = {
       NODE_ENV: "production",
       SESSION_SECRET: STRONG_SECRET,
+      BUDGETS_API_URL: "http://budgets:8000",
       ...PROD_EMAIL_ENV,
     };
     expect(() => validateEnv(base)).toThrow(/BUDGETS_TOKEN_SECRET must be set/);
@@ -89,6 +91,40 @@ describe("env validation", () => {
         BUDGETS_TOKEN_SECRET: STRONG_SECRET,
       }),
     ).toThrow(/BUDGETS_TOKEN_SECRET must differ from SESSION_SECRET/);
+  });
+
+  // docs/contracts/shared-config.md: server-to-server URL for the GDPR
+  // export call (spec E5). Unset = no Budgets API: only TEST_MODE may run
+  // like that (in-process empty stub); anywhere else the export fails.
+  it("parses BUDGETS_API_URL and fails closed in production without it", () => {
+    expect(validateEnv({}).budgetsApiUrl).toBeNull();
+    expect(validateEnv({ TEST_MODE: "1" }).budgetsApiUrl).toBeNull();
+    expect(validateEnv({ BUDGETS_API_URL: "" }).budgetsApiUrl).toBeNull();
+    expect(
+      validateEnv({ BUDGETS_API_URL: "http://127.0.0.1:8000" }).budgetsApiUrl,
+    ).toBe("http://127.0.0.1:8000");
+    // Trailing slashes are dropped so the path can be appended as-is.
+    expect(
+      validateEnv({ BUDGETS_API_URL: "https://budgets.internal//" }).budgetsApiUrl,
+    ).toBe("https://budgets.internal");
+    for (const bad of ["budgets.internal", "ftp://budgets.internal", "not a url"]) {
+      expect(() => validateEnv({ BUDGETS_API_URL: bad })).toThrow(
+        /BUDGETS_API_URL must be an http\(s\) URL/,
+      );
+    }
+
+    const prod = {
+      NODE_ENV: "production",
+      SESSION_SECRET: STRONG_SECRET,
+      BUDGETS_TOKEN_SECRET: STRONG_BUDGETS_SECRET,
+      ...PROD_EMAIL_ENV,
+    };
+    expect(() => validateEnv(prod)).toThrow(/BUDGETS_API_URL must be set in production/);
+    expect(
+      validateEnv({ ...prod, BUDGETS_API_URL: "http://budgets:8000" }).budgetsApiUrl,
+    ).toBe("http://budgets:8000");
+    // A production build run under TEST_MODE (E2E) may leave it unset.
+    expect(validateEnv({ ...prod, TEST_MODE: "1" }).budgetsApiUrl).toBeNull();
   });
 
   it("validates the free-plan budget limit", () => {

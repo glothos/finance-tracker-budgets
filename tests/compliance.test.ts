@@ -1,18 +1,29 @@
 // @vitest-environment node
 // Required: TanStack Start's import protection mocks server modules in jsdom (client) environment.
 
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterAll, afterEach, beforeAll } from "vitest";
 import { eq } from "drizzle-orm";
 import { strFromU8, unzipSync } from "fflate";
 import { db, schema } from "../src/db/index.ts";
 import {
+  BudgetsExportUnavailableError,
+  type BudgetsExport,
+} from "../src/server/budgets-export.server.ts";
+import {
   buildExportZip,
+  exportDataResponse,
   hardDeleteUser,
   purgeExpiredAiRawResponses,
   sweepExpiredDeletions,
   toCsv,
 } from "../src/server/compliance.server.ts";
+import { env } from "../src/server/env.ts";
 import { storage } from "../src/server/storage.ts";
+import {
+  startMockBudgetsApi,
+  unreachableBudgetsApiUrl,
+  type MockBudgetsApi,
+} from "./helpers/mock-budgets-api.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -107,13 +118,52 @@ describe("compliance: CSV writer", () => {
   });
 });
 
+/** What the Budgets API's E5 returns for `userId` (spec *Compliance*). */
+function budgetsExportFor(userId: string): BudgetsExport {
+  return {
+    budgets: [
+      {
+        id: `${userId}-budget`,
+        category_id: `${userId}-cat`,
+        limit_minor: 50_000,
+        created_at: "2026-12-01T10:00:00+00:00",
+        updated_at: "2026-12-02T10:00:00+00:00",
+      },
+    ],
+    budget_alerts: [
+      {
+        budget_id: `${userId}-budget`,
+        period: "2026-12-01",
+        spent_minor: 60_000,
+        limit_minor: 50_000,
+        created_at: "2026-12-20T08:00:00+00:00",
+        sent_at: "2026-12-20T08:01:00+00:00",
+      },
+    ],
+  };
+}
+
+// The Budgets API for these tests: tests/helpers/mock-budgets-api.ts, a real
+// HTTP server that verifies tokens signed with the app's own key.
+let budgetsApi: MockBudgetsApi;
+let downUrl: string;
+const viaMock = () => ({ budgets: { baseUrl: budgetsApi.url, testMode: false } });
+const viaDownApi = () => ({ budgets: { baseUrl: downUrl, testMode: false } });
+
+beforeAll(async () => {
+  budgetsApi = await startMockBudgetsApi(env.budgetsTokenSecret);
+  downUrl = await unreachableBudgetsApiUrl();
+});
+afterEach(() => budgetsApi.reset());
+afterAll(() => budgetsApi.close());
+
 describe("compliance: data export", () => {
   const userId = "export-test-user";
   afterEach(() => wipeUser(userId));
 
   it("builds a zip with export.json, CSVs, and receipt images", async () => {
     await seedFullUser(userId);
-    const zip = await buildExportZip(userId);
+    const zip = await buildExportZip(userId, viaMock());
     const files = unzipSync(zip);
 
     const json = JSON.parse(strFromU8(files["export.json"]));
@@ -138,6 +188,133 @@ describe("compliance: data export", () => {
     expect(Array.from(files[`receipts/${userId}-rcpt.jpg`])).toEqual([
       0xff, 0xd8, 0xff, 0x42,
     ]);
+  });
+
+  it("includes budgets and alert history from the Budgets API", async () => {
+    await seedFullUser(userId);
+    const expected = budgetsExportFor(userId);
+    budgetsApi.setExport(userId, expected);
+    const files = unzipSync(await buildExportZip(userId, viaMock()));
+
+    const json = JSON.parse(strFromU8(files["export.json"]));
+    expect(json.budgets).toEqual(expected.budgets);
+    expect(json.budgetAlerts).toEqual(expected.budget_alerts);
+
+    const budgetsCsv = strFromU8(files["budgets.csv"]).split("\n");
+    expect(budgetsCsv[0]).toBe(
+      '"id","category","category_id","limit","limit_minor","created_at","updated_at"',
+    );
+    expect(budgetsCsv[1]).toBe(
+      `"${userId}-budget","Groceries","${userId}-cat","500.00","50000",` +
+        '"2026-12-01T10:00:00+00:00","2026-12-02T10:00:00+00:00"',
+    );
+    const alertsCsv = strFromU8(files["budget_alerts.csv"]).split("\n");
+    expect(alertsCsv[0]).toBe(
+      '"budget_id","category","period","spent","spent_minor","limit","limit_minor","created_at","sent_at"',
+    );
+    expect(alertsCsv[1]).toBe(
+      `"${userId}-budget","Groceries","2026-12-01","600.00","60000","500.00","50000",` +
+        '"2026-12-20T08:00:00+00:00","2026-12-20T08:01:00+00:00"',
+    );
+  });
+
+  it("asks the Budgets API as the exporting user", async () => {
+    await seedFullUser(userId);
+    await db
+      .update(schema.users)
+      .set({ session_version: 7 })
+      .where(eq(schema.users.id, userId));
+
+    await buildExportZip(userId, viaMock());
+
+    expect(budgetsApi.requests).toHaveLength(1);
+    // Non-null claims = signed with the app's BUDGETS_TOKEN_SECRET.
+    expect(budgetsApi.requests[0].claims).toMatchObject({
+      sub: userId,
+      sv: 7,
+    });
+  });
+
+  it("fails the whole export when the Budgets API is down", async () => {
+    await seedFullUser(userId);
+
+    await expect(buildExportZip(userId, viaDownApi())).rejects.toBeInstanceOf(
+      BudgetsExportUnavailableError,
+    );
+  });
+
+  it("fails the whole export when the Budgets API errors", async () => {
+    await seedFullUser(userId);
+    budgetsApi.respondWith({ status: 500, body: { code: "internal_error" } });
+
+    await expect(buildExportZip(userId, viaMock())).rejects.toBeInstanceOf(
+      BudgetsExportUnavailableError,
+    );
+  });
+
+  it("uses the empty TEST_MODE stub by default when no Budgets API is configured", async () => {
+    await seedFullUser(userId);
+    const files = unzipSync(await buildExportZip(userId));
+
+    const json = JSON.parse(strFromU8(files["export.json"]));
+    expect(json.budgets).toEqual([]);
+    expect(json.budgetAlerts).toEqual([]);
+    expect(strFromU8(files["budgets.csv"]).split("\n")).toHaveLength(1);
+    expect(strFromU8(files["budget_alerts.csv"]).split("\n")).toHaveLength(1);
+    expect(budgetsApi.requests).toHaveLength(0);
+  });
+});
+
+describe("compliance: export download response", () => {
+  const userId = "export-response-user";
+  afterEach(() => wipeUser(userId));
+
+  it("returns the zip as an uncacheable attachment", async () => {
+    await seedFullUser(userId);
+    budgetsApi.setExport(userId, budgetsExportFor(userId));
+
+    const res = await exportDataResponse(userId, viaMock());
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/zip");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("content-disposition")).toMatch(
+      /^attachment; filename="finance-tracker-export-\d{4}-\d{2}-\d{2}\.zip"$/,
+    );
+    const files = unzipSync(new Uint8Array(await res.arrayBuffer()));
+    expect(JSON.parse(strFromU8(files["export.json"])).budgets).toHaveLength(1);
+  });
+
+  it("answers 503 with no zip when the Budgets API is down", async () => {
+    await seedFullUser(userId);
+
+    const res = await exportDataResponse(userId, viaDownApi());
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get("content-type")).not.toBe("application/zip");
+    expect(res.headers.get("content-disposition")).toBeNull();
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const body = await res.text();
+    expect(body).not.toContain(downUrl);
+    expect(body).not.toContain("ECONNREFUSED");
+  });
+
+  it("answers 503 when the Budgets API sends a bad body", async () => {
+    await seedFullUser(userId);
+    budgetsApi.respondWith({ raw: "<html>bad gateway</html>" });
+
+    const res = await exportDataResponse(userId, viaMock());
+
+    expect(res.status).toBe(503);
+    expect(await res.text()).not.toContain("bad gateway");
+  });
+
+  it("does not turn other errors into 503", async () => {
+    // No user row: collectUserExport fails before the Budgets API is called.
+    await expect(exportDataResponse(userId, viaMock())).rejects.toThrow(
+      /user not found/,
+    );
+    expect(budgetsApi.requests).toHaveLength(0);
   });
 });
 
@@ -216,5 +393,115 @@ describe("compliance: retention and grace-period sweep", () => {
     expect(
       await db.select().from(schema.users).where(eq(schema.users.id, userId)),
     ).toHaveLength(0);
+  });
+});
+
+describe("compliance: export budget section with two users", () => {
+  const userA = "export-two-users-a";
+  const userB = "export-two-users-b";
+  afterEach(async () => {
+    await wipeUser(userA);
+    await wipeUser(userB);
+  });
+
+  it("has A's two budgets, limits and sent alert, and nothing of B's", async () => {
+    await seedFullUser(userA);
+    await seedFullUser(userB);
+    const a: BudgetsExport = {
+      budgets: [
+        ...budgetsExportFor(userA).budgets,
+        {
+          id: `${userA}-budget-2`,
+          category_id: null,
+          limit_minor: 12_000,
+          created_at: "2026-12-05T10:00:00+00:00",
+          updated_at: "2026-12-05T10:00:00+00:00",
+        },
+      ],
+      budget_alerts: budgetsExportFor(userA).budget_alerts,
+    };
+    budgetsApi.setExport(userA, a);
+    budgetsApi.setExport(userB, budgetsExportFor(userB));
+
+    const files = unzipSync(await buildExportZip(userA, viaMock()));
+
+    expect(budgetsApi.requests.map((r) => r.claims?.sub)).toEqual([userA]);
+    const json = JSON.parse(strFromU8(files["export.json"]));
+    expect(json.budgets).toEqual(a.budgets);
+    expect(json.budgetAlerts).toEqual(a.budget_alerts);
+    expect(json.budgetAlerts[0].sent_at).toBe("2026-12-20T08:01:00+00:00");
+    expect(strFromU8(files["budgets.csv"]).split("\n")).toEqual([
+      '"id","category","category_id","limit","limit_minor","created_at","updated_at"',
+      `"${userA}-budget","Groceries","${userA}-cat","500.00","50000",` +
+        '"2026-12-01T10:00:00+00:00","2026-12-02T10:00:00+00:00"',
+      `"${userA}-budget-2","","","120.00","12000",` +
+        '"2026-12-05T10:00:00+00:00","2026-12-05T10:00:00+00:00"',
+    ]);
+    expect(strFromU8(files["budget_alerts.csv"]).split("\n")).toHaveLength(2);
+    for (const name of ["export.json", "budgets.csv", "budget_alerts.csv"]) {
+      expect(strFromU8(files[name])).not.toContain(userB);
+    }
+  });
+});
+
+describe("compliance: Budgets API down or 401 fails the whole export", () => {
+  const userId = "export-all-or-nothing-user";
+  afterEach(() => wipeUser(userId));
+
+  const WRONG_SECRET = "not-the-app-secret-but-at-least-32-characters";
+  const failures: [string, () => { budgets: Record<string, unknown> }][] = [
+    ["the API is down", viaDownApi],
+    // BUDGETS_TOKEN_SECRET differs between Node and Python: the real API
+    // rejects the token with 401.
+    [
+      "the API rejects the token (401, key mismatch)",
+      () => ({
+        budgets: { baseUrl: budgetsApi.url, testMode: false, secret: WRONG_SECRET },
+      }),
+    ],
+    [
+      "the API answers 401",
+      () => {
+        budgetsApi.respondWith({ status: 401, body: { code: "unauthorized" } });
+        return viaMock();
+      },
+    ],
+  ];
+
+  it.each(failures)("when %s: no zip, no partial data, 503", async (_, opts) => {
+    await seedFullUser(userId);
+    // The API holds budgets for this user that must not be silently dropped.
+    budgetsApi.setExport(userId, budgetsExportFor(userId));
+
+    await expect(buildExportZip(userId, opts())).rejects.toBeInstanceOf(
+      BudgetsExportUnavailableError,
+    );
+
+    const res = await exportDataResponse(userId, opts());
+    expect(res.status).toBe(503);
+    expect(res.headers.get("content-type")).not.toBe("application/zip");
+    expect(res.headers.get("content-disposition")).toBeNull();
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const body = new Uint8Array(await res.arrayBuffer());
+    // Not a zip (local file header "PK\x03\x04") ...
+    expect(Array.from(body.subarray(0, 2))).not.toEqual([0x50, 0x4b]);
+    // ... and none of the user's other data, which was readable from the DB.
+    const text = new TextDecoder().decode(body);
+    for (const data of [userId, `${userId}@example.com`, "Grocery store", "Checking"]) {
+      expect(text).not.toContain(data);
+    }
+  });
+
+  it("the 401 case really is a rejected token, not a mock shortcut", async () => {
+    await seedFullUser(userId);
+
+    await expect(
+      buildExportZip(userId, {
+        budgets: { baseUrl: budgetsApi.url, testMode: false, secret: WRONG_SECRET },
+      }),
+    ).rejects.toBeInstanceOf(BudgetsExportUnavailableError);
+    // The mock verified the signature with the app's key and refused it.
+    expect(budgetsApi.requests).toHaveLength(1);
+    expect(budgetsApi.requests[0].claims).toBeNull();
   });
 });

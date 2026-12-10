@@ -18,9 +18,11 @@ Cross-boundary contracts are in [`contracts/`](contracts/README.md).
 
 **Implemented:** token verification, E1 (`GET /budgets`), E1b
 (`GET /budgets/{id}`), both with the optional `month` parameter, E2 (`POST /budgets`), E3 (`PATCH /budgets/{id}`),
-E4 (`DELETE /budgets/{id}`) and E9 (`GET /budgets/me`), with spent amounts, the plan limit and problem
-documents. Not yet: E5 (export), E6/E7 (health) and the over-budget
-email (the [alert worker](#alert-worker); specified, not built).
+E4 (`DELETE /budgets/{id}`), E5 (`GET /export`, with Node's export call) and E9 (`GET /budgets/me`),
+with spent amounts, the plan limit and problem documents; the over-budget email
+([alert worker](#alert-worker), R27–R32, R35–R40); account deletion and the
+GDPR export ([Compliance](#compliance), R20, R41–R45). Not yet: E6/E7 (health)
+and R34 (shared-schema contract test).
 
 ## Contents
 
@@ -41,6 +43,13 @@ email (the [alert worker](#alert-worker); specified, not built).
 
 ## General rules
 
+- **Table location:** the Python-owned tables (`budgets`, `budget_alerts`,
+  `budget_alert_runs`, `python_migrations`) and Procrastinate's tables
+  (`procrastinate_*`) live in the **`public` schema** of the same database as
+  the Drizzle-owned tables. There is no separate `budgets` schema:
+  `budgets` is a table name, `public.budgets`. Ownership is by table, not by
+  schema ([contracts/python-to-ts-owned-tables.md](contracts/python-to-ts-owned-tables.md)).
+  *(As built, `backend/migrations/0001_create_budgets.sql`.)*
 - Every query that touches user data filters by the authenticated user's id.
   A user can never read or change another user's budget. *(Decided, ADR 0002
   §2.)*
@@ -457,12 +466,17 @@ existing Postgres.
   (`POST https://api.resend.com/emails`, the same API the Node app uses in
   `src/server/email.ts`) ([Q21](#q21), decided), implemented in
   `finance_backend/email_sender.py`. Settings ([Q29](#q29), decided):
-  `ALERT_EMAIL_PROVIDER` (`console` default, or `resend`), `RESEND_API_KEY`
+  `ALERT_EMAIL_PROVIDER` (`console` or `resend`, **required, no default**), `RESEND_API_KEY`
   and `ALERT_EMAIL_FROM` ([contracts/shared-config.md](contracts/shared-config.md)).
   Each send carries `Idempotency-Key: budget-alert/<budget_id>/<period>`, the
   claim key ([Q27](#q27), decided). Development and tests use the console
-  mode, which never sends; `resend` mode refuses to start without the key and
-  the From address. English only ([Q14](#q14)).
+  mode, which never sends but prints the recipient, category and amounts to
+  the worker's stdout. The worker validates these settings when it starts
+  (`worker._pool`, when Procrastinate opens the app) and refuses to start if
+  `ALERT_EMAIL_PROVIDER` is unset, or if `resend` mode lacks the key, the
+  From address or `APP_BASE_URL`. The Python side has no notion of
+  "production", so an explicit mode is the guard against a production
+  worker silently falling back to console mode. *(Decided.)* English only ([Q14](#q14)).
 - **Failure handling:** a send failure leaves `sent_at` NULL and does not
   fail the run; a database error fails the run (watermark not advanced) and
   Procrastinate logs it. The API keeps serving if the worker is down; only
@@ -479,12 +493,57 @@ existing Postgres.
     `updated_at`.
   - `ExportAlert`: `budget_id`, `period`, `spent_minor`, `limit_minor`,
     `created_at`, `sent_at`.
-  - No computed fields: the export is what is stored.
-  - If the Budgets API is down, the export must fail loudly rather than
-    produce a zip that silently lacks budgets (**proposed**).
+  - No computed fields: the export is what is stored. Timestamps are
+    ISO 8601 with an offset; `period` is `YYYY-MM-01`.
+  - Order: `budgets` by `created_at`, then `id`; `budget_alerts` by
+    `period`, then `budget_id`.
+  - Every budget is exported, including orphans and budgets over the plan
+    limit (`max_budgets` is not applied). Works during the deletion grace
+    period. Other methods on `/export` are `405 method_not_allowed`.
+  - If the Budgets API is unreachable, answers non-2xx, times out or sends
+    a body that does not match, the export fails: `/api/export-data`
+    answers `503` and no zip is produced, never a zip that silently lacks
+    budgets. *(Decided.)*
+  - In the zip: `export.json` gets `budgets` and `budgetAlerts`, plus
+    `budgets.csv` and `budget_alerts.csv`.
+  - `TEST_MODE` without `BUDGETS_API_URL`: Node uses an in-process stub
+    that returns empty lists, so E2E runs without the Python API (Q24).
+    Production requires `BUDGETS_API_URL` at boot.
 - **Deletion:** no endpoint. `budgets.user_id` and `budget_alerts.budget_id`
   cascade, so `hardDeleteUser` removes them implicitly after the grace period.
-  A test must cover it. *(Decided.)*
+  *(Decided.)* Covered by `backend/tests/test_user_deletion.py` (in
+  `hardDeleteUser`'s order; the real Node function is blocked by Q24) and
+  R20.
+- **What survives a deletion.** Verified by
+  `test_after_worker_run_and_delete_no_user_id_or_email_survives`: after a
+  real worker run (claim, send, Procrastinate job) and the deletion, no table
+  in the database holds the user's id, email, budget ids or category ids, and
+  no worker or Procrastinate log line holds the id or the email.
+
+  **Logging rule:** logs may carry ids (user id, budget id, alert key) and
+  counts, never PII: no email address, name, category name or amount. Ids
+  are pseudonymous; after the deletion nothing in the database maps them
+  back to a person.
+
+  | Where | What remains after the deletion | Linkable to the person? |
+  |---|---|---|
+  | Database: `budgets`, `budget_alerts` | Nothing (FK cascade). | — |
+  | Database: `procrastinate_jobs`, `procrastinate_events`, `procrastinate_periodic_defers` | Job rows are kept (no automatic purge), but hold only `args = {"timestamp": …}`, the lock `check_over_budget` and timestamps. Never user data: the task takes no user arguments. | No. |
+  | Database: `budget_alert_runs` | One global watermark timestamp. | No. |
+  | API logs | `budget created/updated/deleted id=<budget_id> user=<user_id>`. Token rejections log a reason only, never the token. No email address, name, category name or amount. | Pseudonymous: the user id no longer resolves to a person once the `users` row is deleted. Kept by design. |
+  | Worker logs | Alert key `budget-alert/<budget_id>/<period>`, Resend message id, run counts. No address, no amount. | Pseudonymous; Resend can map the message id to the email (below). |
+  | Web server access logs | Paths such as `/budgets-api/v1/budgets/<budget_id>`. | Not by themselves. |
+  | **Resend (processor)** | Every over-budget email sent: recipient address, subject (category name), body (spent, limit, month), message id and idempotency key, kept per Resend's retention. Outside our deletion. | **Yes.** |
+  | Worker stdout in `console` mode | Recipient address, category name and amounts, as printed. Development only; production must run `resend` (the worker refuses to start without an explicit mode). | Yes, if those logs are kept. |
+  | Unexpected errors | A database error's message or traceback could include key values (e.g. a foreign-key violation detail). | Unlikely, not ruled out. |
+  | Database backups / WAL archives | Copies from before the deletion until they expire. | Yes, until backup retention ends. |
+
+  **Processors:** **Resend** (Resend, Inc.) receives the recipient's email
+  address and the content of over-budget emails (category name, amounts,
+  month) from the alert worker, in addition to the Node app's transactional
+  emails. It must be listed as a sub-processor, with over-budget emails in
+  scope, in the privacy policy and the data processing records. The worker
+  never sends Resend a user id.
 - Users in the deletion grace period can still sign in, so they can still use
   the API, but they get no over-budget emails ([Q11](#q11), decided).
 
@@ -535,11 +594,16 @@ client gets a specific error, and the database is the backstop.
 | C36 | The alert worker checks only the current UTC period, skips budgets already alerted for it, and reads transactions only inside that month's date range. | Worker (SQL with bound period boundaries; `budget_alerts` PK anti-join) | Not client-visible. Past months never alert. |
 | C37 | The watermark only moves forward, and only after a successful run, to that run's start time. | Worker | A failed run leaves it unchanged; the next run re-covers the window. |
 | C38 | At most one alert-check run at a time. | Worker (Procrastinate lock) | An overlapping tick is skipped or waits; never two concurrent runs. |
+| C39 | The export (E5) returns every budget and alert of the token's user, stored columns only, and nothing of any other user. | API (`user_id = <token user>`; alerts joined through `budgets`, [G12](#g12)) | Not an error. Other users' rows are absent; `max_budgets` is not applied. |
+| C40 | A data export is complete or does not happen: never a zip without budgets. | Node (`fetchBudgetsExport` → `BudgetsExportUnavailableError`) | `/api/export-data` answers `503`, no zip, no partial data, `Cache-Control: no-store`. |
+| C41 | After an account deletion no table holds the user's data, and no log line holds their PII. | DB (FK cascades, C19, C20); worker (task takes no user arguments; logs ids and counts only) | Not client-visible. What does survive is listed under [Compliance](#compliance). |
+| C42 | The alert worker runs only with an explicitly chosen email mode. | Worker (`EmailSettings` validated when Procrastinate opens the app) | The worker refuses to start: `ALERT_EMAIL_PROVIDER` unset, or `resend` without its key, From address or `APP_BASE_URL`. |
 
 ## Requirements and scenarios
 
 One requirement per constraint, each with one scenario. Each scenario becomes
-one pytest test with the name given. All of them run against a real Postgres
+one pytest test with the name given (Node-side scenarios under
+[Compliance](#compliance-1) name Vitest tests). All of them run against a real Postgres
 with the Drizzle migrations and then the Python migrations applied (ADR 0001),
 a fixed injected clock, and tokens minted by a test helper. "User A" and
 "user B" are distinct rows in `users`; every test creates its own.
@@ -724,7 +788,9 @@ a fixed injected clock, and tokens minted by a test helper. "User A" and
   limit changed (`200`), and be removed (`204`).
 
 **R20 (C19) — Deleting a user deletes their budgets and alerts.**
-`test_user_delete_cascades_to_budgets_and_alerts`
+`test_user_delete_cascades_to_budgets_and_alerts`,
+`test_user_delete_leaves_no_budgets_or_alerts` (`test_user_deletion.py`:
+orphaned budget, sent, unsent and past-month alerts)
 - GIVEN user A with budgets and alert rows, and user B with a budget
 - WHEN user A's row is deleted from `users` (after their categories, in the
   order `hardDeleteUser` uses)
@@ -921,6 +987,64 @@ a fixed injected clock, and tokens minted by a test helper. "User A" and
   in the same month, the budget is evaluated and alerts as usual (on the
   next run that sees a change, [Q26](#q26)).
 
+### Compliance
+
+Implemented. Python tests run against the test database; Node tests (Vitest)
+run against the mock Budgets API in `tests/helpers/mock-budgets-api.ts`.
+
+**R41 (C39) — The export is what is stored.**
+`backend/tests/test_budgets_export.py` (`test_export_budget_has_stored_columns_only`,
+`test_export_alert_has_stored_columns_only`, `test_export_includes_orphaned_budget`,
+`test_export_orders_budgets_and_alerts`, `test_export_ignores_max_budgets`,
+`test_export_works_during_deletion_grace_period`, `test_export_rejects_other_methods`, …)
+- GIVEN a user with budgets (one orphaned, more than `max_budgets`) and
+  alerts (one with `spent_minor` above the `integer` range)
+- WHEN E5 is called with the user's token
+- THEN the response is `200` with exactly the stored columns of every
+  budget and alert, ordered as in [Compliance](#compliance)
+- AND other methods on `/export` are `405 method_not_allowed`.
+
+**R42 (C39) — The export holds one user's data only.**
+`test_export_section_for_two_users_is_complete_and_isolated`,
+`test_export_is_scoped_to_token_user`; Node: `tests/compliance.test.ts`
+"export budget section with two users"
+- GIVEN user A with two budgets and one sent alert, and user B with a budget
+  and alerts in the same month
+- WHEN user A exports
+- THEN `export.json` (`budgets`, `budgetAlerts`), `budgets.csv` and
+  `budget_alerts.csv` hold exactly A's rows and values
+- AND none of B's ids, category names or amounts appear anywhere in A's zip
+- AND Node requested the export once, with a token for A.
+
+**R43 (C40) — An unavailable Budgets API fails the whole export.**
+`tests/compliance.test.ts` "Budgets API down or 401 fails the whole export",
+`tests/budgets-export.test.ts`
+- GIVEN a user with data in every table and budgets in the Budgets API
+- WHEN the API is down, rejects the token (`401`, key mismatch), answers
+  `401` or another non-2xx, times out, or sends a body that does not match
+- THEN `buildExportZip` throws `BudgetsExportUnavailableError`
+- AND `/api/export-data` answers `503` with no zip, no `Content-Disposition`,
+  `Cache-Control: no-store`, and none of the user's data in the body.
+
+**R44 (C41) — Nothing of the user survives a deletion.**
+`test_after_worker_run_and_delete_no_user_id_or_email_survives`
+- GIVEN a user whose alert was claimed and sent by a real worker run
+  (Procrastinate job deferred and run)
+- WHEN the user is deleted (in `hardDeleteUser`'s order)
+- THEN no table in the database, `procrastinate_*` included, contains the
+  user's id, email, budget ids or category ids
+- AND the job's arguments were only `{"timestamp": …}`
+- AND no worker or Procrastinate log record contains the user id or email.
+
+**R45 (C42) — The worker refuses to start without an explicit email mode.**
+`backend/tests/test_worker_startup.py`, `test_provider_has_no_default`
+- GIVEN no `ALERT_EMAIL_PROVIDER` (with or without Resend variables)
+- WHEN the worker starts (`worker.app.open_async()`, as `procrastinate worker` does)
+- THEN it fails with a settings error naming `alert_email_provider`
+- AND no job is run or deferred
+- AND `resend` without its key fails the same way, while an explicit
+  `console` or complete `resend` starts.
+
 ### Cross-cutting
 
 **R33 (C33) — Every error is a compatible problem document.**
@@ -962,7 +1086,7 @@ migration is created by this spec.
 | <a id="g9"></a>G9 | The `period` check uses `date_trunc('month', period)` on a `date`. Postgres casts the date to `timestamptz` for this (verified on the local Postgres 16), so the check is evaluated in the session `TimeZone`. | Works today in every ordinary case. It is timezone-dependent for no reason, and can misfire for a zone whose DST change removes midnight on the 1st. | `CHECK (EXTRACT(DAY FROM period) = 1)` in a later migration. Low priority. |
 | G10 | The free-plan limit is not in the database. | By design (ADR 0002 §7). Only the advisory lock stops concurrent creates (C14). | None needed; R16 covers it. |
 | G11 | `categories.parent_id` has no foreign key and no cycle protection (Drizzle-owned). | The recursive CTE must scope by `user_id` at every level and tolerate cycles and dangling parents (C24). | Handle in the query — **proposed**. Changing the column is a Drizzle-side decision. |
-| G12 | `budget_alerts` has no `user_id`. | Export and any per-user alert query must join through `budgets`. Alert history of a removed budget is gone, so it is not in a later export. | Accept. |
+| <a id="g12"></a>G12 | `budget_alerts` has no `user_id`. | Export and any per-user alert query must join through `budgets`. Alert history of a removed budget is gone, so it is not in a later export. | Accept. |
 | <a id="g13"></a>G13 | No place to store the worker watermark. | The alert worker cannot skip unchanged budgets. | New Python-owned table, e.g. `budget_alert_runs (id boolean PRIMARY KEY DEFAULT true CHECK (id), last_run_at timestamptz NOT NULL)`: one row, no foreign keys. **Decided (confirmed 2026-12-09):** two isolated files, `0002_*.sql` = G1 (`spent_minor` → `bigint`), `0003_*.sql` = this table. No foreign keys, no Drizzle-owned objects; only ordering after `0001`. **Created:** `0002_budget_alerts_spent_bigint.sql`, `0003_create_budget_alert_runs.sql` (tests: `backend/tests/test_migrations_alerts.py`). |
 | <a id="g14"></a>G14 | Procrastinate needs its own schema (`procrastinate_jobs`, `procrastinate_periodic_defers`, functions, types) in the same database. | A third migration source next to Drizzle and the Python runner. | **Dependency to confirm before applying:** it must run after Drizzle (fixed order); it does not reference app tables; Drizzle must never touch its objects (drizzle-kit `push`/introspection would see them); upgrading Procrastinate brings its own migration files. **Decided:** a separate CLI step after the Python runner (`procrastinate schema --apply`, then its own migration files on upgrade); not tracked in `python_migrations`, no checksum. Not idempotent: the deploy must apply it only on a fresh schema. Pin the package version. See [contracts/migration-order.md](contracts/migration-order.md). |
 | G15 | `transactions` has `created_at` but no `updated_at`; `categories` has neither. | The watermark cannot see edited transactions (amount, date, category) or moved categories ([Q26](#q26)). | **Decided:** accept for v1 ([Q26](#q26)). |
@@ -1018,5 +1142,5 @@ default this spec is written against.
 |---|---|---|
 | <a id="q26"></a>Q26 | **Watermark blind spots.** The watermark sees new transactions (`transactions.created_at`) and budget changes (`budgets.created_at`/`updated_at`). It does not see: an edited transaction (amount, date or category changed), a category moved under a budgeted parent, a transaction with `created_at` NULL, or a user who verifies their email mid-month (R32). Those can put a budget over without any email. | **Decided:** accept for v1. Only the first run of each month evaluates every budget (R37). These cases send no email for that month; a known gap against TASK.md. Revisit with an hourly sweep or Drizzle `updated_at` columns if it matters. |
 | <a id="q27"></a>Q27 | **Duplicate on crash.** A crash after Resend accepted the message and before `sent_at` is written makes the retry send a second email. | **Decided:** send the claim key as Resend's `Idempotency-Key` (`budget-alert/<budget_id>/<period>`), so Resend drops the duplicate. Resend keeps a key only for a limited time (check the current window in Resend's docs); a retry after that can still send twice: accept (rare). Log the claim key with each send. |
-| <a id="q29"></a>Q29 | **Env variable names.** | **Decided:** `RESEND_API_KEY` (same name as Node's; same or a separate Resend key), `ALERT_EMAIL_FROM` (Python only), and a mode switch `ALERT_EMAIL_PROVIDER=console\|resend` (default `console`). `ALERT_EMAIL_FROM` is its own variable with no fallback to Node's `EMAIL_FROM`; set it to the same address as `EMAIL_FROM` in deployment. |
+| <a id="q29"></a>Q29 | **Env variable names.** | **Decided:** `RESEND_API_KEY` (same name as Node's; same or a separate Resend key), `ALERT_EMAIL_FROM` (Python only), and a mode switch `ALERT_EMAIL_PROVIDER=console\|resend`, **required, no default**: the worker refuses to start without it (the Python side cannot tell production apart). `ALERT_EMAIL_FROM` is its own variable with no fallback to Node's `EMAIL_FROM`; set it to the same address as `EMAIL_FROM` in deployment. |
 | Q30 | **Worker in development and CI.** Who starts the worker locally, and does Playwright start it? | Undecided. Blocks the E2E email test (with Q24). |

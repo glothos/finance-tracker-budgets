@@ -12,7 +12,11 @@ that depends on Python-owned tables.
 | Tables | Owner | Changed only by |
 |---|---|---|
 | `users`, `categories`, `transactions`, `subscriptions`, and everything else in `src/db/schema.ts` | TypeScript | Drizzle migrations in `drizzle/` |
-| `budgets`, `budget_alerts`, `python_migrations` | Python | SQL files in `backend/migrations/` |
+| `budgets`, `budget_alerts`, `budget_alert_runs`, `python_migrations` | Python | SQL files in `backend/migrations/` |
+| `procrastinate_*` (jobs, events, periodic defers, workers) | Python (Procrastinate) | `python -m finance_backend.queue_schema` (spec G14) |
+
+All of these live in the `public` schema of the one shared database; there
+is no per-side schema. Ownership is per table.
 
 Python never writes to a TS-owned table. Node never reads or writes a
 Python-owned table (ADR 0002: the export goes through the API).
@@ -68,7 +72,7 @@ never `SELECT *`; map rows to Pydantic models with `extra="ignore"`.
 |---|---|---|
 | Account deletion | `hardDeleteUser` deletes `categories`, then `users`, and expects no foreign key to stop it. | `budgets.user_id … ON DELETE CASCADE`, `budgets.category_id … ON DELETE SET NULL`, `budget_alerts.budget_id … ON DELETE CASCADE`. |
 | Category deletion | `deleteCategory` deletes from `categories` and expects no foreign key to stop it. | `budgets.category_id … ON DELETE SET NULL`. |
-| Data export | `collectUserExport` must include budgets, through `GET /budgets-api/v1/export`, not by reading the tables. Not implemented yet. | `budgets[]`: `id`, `category_id`, `limit_minor`, `created_at`, `updated_at`. `budget_alerts[]`: `budget_id`, `period`, `spent_minor`, `limit_minor`, `created_at`, `sent_at`. |
+| Data export | `collectUserExport` must include budgets, through `GET /budgets-api/v1/export`, not by reading the tables (`fetchBudgetsExport` in `src/server/budgets-export.server.ts`). | `budgets[]`: `id`, `category_id`, `limit_minor`, `created_at`, `updated_at`. `budget_alerts[]`: `budget_id`, `period`, `spent_minor`, `limit_minor`, `created_at`, `sent_at`. |
 
 ## When it is violated
 
@@ -83,7 +87,7 @@ never `SELECT *`; map rows to Pydantic models with `extra="ignore"`.
 | A category row is deleted | By design: the budget becomes an orphan (`category_id` NULL), handled by the API. |
 | The sign convention of `amount_minor` changes, or a new kind of row is negative without being spending | No error anywhere. Budgets silently show wrong totals. Only the spent-amount tests, which insert rows the way Node does, would catch it — and only if the fixtures are kept in step with Node. |
 | Node reads `budgets` directly (e.g. for the export) | Works, but breaks ownership and would fail in `TEST_MODE`, where PGlite has no such table. Not allowed. |
-| The Budgets API is down during a data export | The export must fail with an error, not return a zip without budgets (proposed). |
+| The Budgets API is down during a data export | The export fails: `/api/export-data` answers `503` and no zip is produced. Never a zip without budgets. |
 
 ## Tests
 
@@ -91,8 +95,13 @@ never `SELECT *`; map rows to Pydantic models with `extra="ignore"`.
 |---|---|---|
 | `backend/tests/test_contract_shared_schema.py::test_shared_tables_have_expected_columns_and_types` (spec R34). Runs on a database with **only** Drizzle migrations applied; asserts every row of the "What Python relies on" table through `information_schema`, including that `users.id` and `categories.id` are `text` primary keys. | Python | planned |
 | `backend/tests/test_contract_shared_schema.py::test_subscriptions_is_not_queried` — no SQL in `finance_backend` mentions `subscriptions` or `accounts`. | Python | planned |
-| `backend/tests/test_cascades.py::test_category_delete_orphans_budget` (spec R19) and `::test_user_delete_cascades_to_budgets_and_alerts` (spec R20) | Python | planned |
+| `backend/tests/test_budgets_read_delete.py::test_category_delete_orphans_budget` (spec R19) and `::test_user_delete_cascades_to_budgets_and_alerts` (spec R20) | Python | done |
+| `backend/tests/test_user_deletion.py::test_user_delete_leaves_no_budgets_or_alerts` (spec R20) — orphaned budget, sent/unsent/past alerts all gone; another user untouched; an old token gets `401` on E5 | Python | done |
+| `backend/tests/test_user_deletion.py::test_after_worker_run_and_delete_no_user_id_or_email_survives` (spec R44) — after a real worker run and the deletion, no table (Procrastinate's included) holds the user's id, email, budget or category ids; job args are only the timestamp; worker logs hold no id or email | Python | done |
 | `tests/compliance.test.ts` — "removes every row and the stored receipt images": extend to seed a budget and an alert and assert they are gone after `hardDeleteUser`. | TS (Vitest) | blocked (spec Q24): the test database is in-memory PGlite, which has no `budgets` table. Until then only the Python-side R20 covers the cascade, and it does not run the real `hardDeleteUser`. |
-| `tests/compliance.test.ts` — "builds a zip with export.json, CSVs…": extend to assert budgets are in the export and that an unreachable Budgets API fails the export. | TS (Vitest) | planned (needs the export call and a stub for the API) |
+| `backend/tests/test_budgets_export.py` (spec R41, R42) — E5: stored columns only, orphans, alert history (incl. bigint `spent_minor`), ordering, user scoping (incl. a full two-user comparison), removed budgets, `max_budgets` ignored, grace period, `405`. E5 is also in the R1/R3/R3b/R33 lists of `test_budgets_http.py`. | Python | done |
+| `tests/budgets-export.test.ts` — Node's `fetchBudgetsExport` against the mock Budgets API (`tests/helpers/mock-budgets-api.ts`: a real HTTP server on 127.0.0.1 that serves E5 and verifies tokens independently): URL, token for the exporting user, every failure (unreachable, non-2xx, bad body, timeout) is `BudgetsExportUnavailableError`, token never in the error, `TEST_MODE` stub. | TS (Vitest) | done |
+| `tests/compliance.test.ts` (spec R42, R43) — budgets and alerts in `export.json` and `budgets.csv`/`budget_alerts.csv`; two users, A's zip holds nothing of B's; API down, `401` (key mismatch or answered) or other failure fails the whole export: `503`, no zip, none of the user's data in the body. Same mock API, signed with the app's own `BUDGETS_TOKEN_SECRET`. | TS (Vitest) | done |
+| `tests/e2e/compliance.spec.ts` — the downloaded export has empty `budgets`/`budgetAlerts` and both CSVs (`TEST_MODE` stub). Real data and the `503` path need Q24. | E2E | exists (not run yet) |
 | `tests/e2e/categories.spec.ts` — deleting a category that has a budget succeeds and the budget shows as "category deleted". | E2E | blocked (spec Q24) |
 | A guard that `db:push` cannot drop Python tables (`tablesFilter` in `drizzle.config.ts`, plus a test that reads the config). | TS | planned; nothing guards this today |

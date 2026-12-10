@@ -1,4 +1,4 @@
-"""Budget endpoints (spec E1, E1b, E2, E3, E4).
+"""Budget endpoints (spec E1, E1b, E2, E3, E4) and the GDPR export (E5).
 
 Every handler takes the user from the verified token (`get_principal`) and
 passes it to every query. The month is the current UTC month from the
@@ -26,7 +26,7 @@ from finance_backend.errors import (
     budget_not_found,
     category_not_found,
 )
-from finance_backend.models import Budget, BudgetCreate, BudgetList, BudgetUpdate
+from finance_backend.models import Budget, BudgetCreate, BudgetList, BudgetUpdate, Export
 from finance_backend.periods import Month
 
 log = logging.getLogger(__name__)
@@ -36,7 +36,6 @@ API_PREFIX = "/budgets-api/v1"
 CurrentPrincipal = Annotated[Principal, Depends(get_principal)]
 DbPool = Annotated[Pool, Depends(get_pool)]
 Clock = Annotated[Callable[[], int], Depends(get_clock)]
-
 
 
 def _valid_month(value: str | None) -> str | None:
@@ -177,3 +176,14 @@ async def delete_budget(budget_id: str, principal: CurrentPrincipal, pool: DbPoo
         raise budget_not_found()
     log.info("budget deleted id=%s user=%s", budget_id, principal.user_id)
     return Response(status_code=204)
+
+
+@router.get("/export", response_model=Export)
+async def export_data(principal: CurrentPrincipal, pool: DbPool) -> Export:
+    """GDPR export (spec E5, *Compliance*): what is stored, nothing computed.
+    Every budget, whatever `max_budgets` says. Called server-to-server by
+    Node's `collectUserExport`."""
+    async with pool.connection() as conn:
+        budgets = await repo.export_budgets(conn, principal.user_id)
+        alerts = await repo.export_alerts(conn, principal.user_id)
+    return Export(budgets=budgets, budget_alerts=alerts)

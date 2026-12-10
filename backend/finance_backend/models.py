@@ -92,3 +92,34 @@ class BudgetList(BaseModel):
     period: date  # first day of the current month, "YYYY-MM-01"
     max_budgets: int | None  # the token's maxBudgets; None = unlimited
     budgets: list[Budget]
+
+
+class ExportBudget(BaseModel):
+    """A `budgets` row as stored, for the GDPR export (spec E5). No
+    computed fields and no `user_id`."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    id: str
+    category_id: str | None
+    limit_minor: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class ExportAlert(BaseModel):
+    """A `budget_alerts` row as stored, for the GDPR export (spec E5)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    budget_id: str
+    period: date  # "YYYY-MM-01"
+    spent_minor: int  # bigint (G1)
+    limit_minor: int
+    created_at: datetime
+    sent_at: datetime | None  # None until the email was sent
+
+
+class Export(BaseModel):
+    budgets: list[ExportBudget]
+    budget_alerts: list[ExportAlert]

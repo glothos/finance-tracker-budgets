@@ -29,8 +29,9 @@ A run:
 4. on success sets `last_run_at` to the run's start time. A database error
    propagates (Procrastinate logs it) and leaves the watermark unchanged.
 
-The database URL and email settings are read when the first run starts, not
-on import, so importing this module needs no settings. Logs carry ids and
+Importing this module needs no settings. Starting the worker validates the
+email settings (`_pool`) and refuses to start without an explicit
+`ALERT_EMAIL_PROVIDER`; the first run then builds the sender from them. Logs carry ids and
 counts only: never addresses or amounts.
 """
 
@@ -63,6 +64,11 @@ TASK_LOCK = "check_over_budget"
 
 
 def _pool(**kwargs: Any) -> AsyncConnectionPool:
+    """Procrastinate's pool factory, called when the app opens, i.e. when the
+    worker starts. The email settings are validated here first, so a worker
+    without an explicit, valid `ALERT_EMAIL_PROVIDER` refuses to start
+    instead of failing (or printing addresses) on its first run."""
+    EmailSettings()
     return AsyncConnectionPool(DatabaseSettings().database_url, **kwargs)
 
 

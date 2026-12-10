@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from conftest import (
     APP_ORIGIN,
     BUDGETS,
+    EXPORT,
     Clock,
     Seed,
     api_settings,
@@ -26,6 +27,7 @@ ENDPOINTS = [
     ("GET", f"{BUDGETS}/some-id", None),
     ("PATCH", f"{BUDGETS}/some-id", {"limit_minor": 100}),
     ("DELETE", f"{BUDGETS}/some-id", None),
+    ("GET", EXPORT, None),
 ]
 
 
@@ -55,6 +57,7 @@ def test_create_with_token_for_deleted_user_is_401(api: TestClient, seed: Seed) 
         BUDGETS, json={"category_id": category, "limit_minor": 100}, headers=headers
     )
     assert_problem(response, 401, "unauthorized")
+    assert_problem(api.get(EXPORT, headers=headers), 401, "unauthorized")
 
 
 def test_stale_session_version_is_401_on_budget_endpoints(
@@ -68,7 +71,9 @@ def test_stale_session_version_is_401_on_budget_endpoints(
     db.execute("UPDATE users SET session_version = session_version + 1 WHERE id = %s", (user,))
 
     assert_problem(api.get(BUDGETS, headers=headers), 401, "unauthorized")
+    assert_problem(api.get(EXPORT, headers=headers), 401, "unauthorized")
     assert api.get(BUDGETS, headers=auth(user, sv=1)).status_code == 200
+    assert api.get(EXPORT, headers=auth(user, sv=1)).status_code == 200
 
 
 def test_unknown_path_and_method_are_problem_documents(api: TestClient, seed: Seed) -> None:
@@ -117,7 +122,13 @@ def test_every_error_response_is_problem_json_with_error_and_code(
         "budget_limit_reached": create_budget(api, user, seed.category(user), max_budgets=1),
         "budget_not_found": api.delete(f"{BUDGETS}/missing", headers=auth(user)),
         "not_found": api.get("/nope"),
+        "method_not_allowed": api.post(EXPORT, headers=auth(user)),
     }
+    for code, response in {
+        "unauthorized": api.get(EXPORT),
+    }.items():
+        body = assert_problem(response, response.status_code, code)
+        assert not isinstance(body["detail"], list)
     for code, response in responses.items():
         body = assert_problem(response, response.status_code, code)
         assert not isinstance(body["detail"], list)

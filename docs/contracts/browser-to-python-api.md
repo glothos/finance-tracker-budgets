@@ -84,8 +84,8 @@ Client rules (TypeScript side of the contract):
 
 | Test | Side | State |
 |---|---|---|
-| `backend/tests/test_budgets_api.py` — spec R4–R26 (requests, responses, statuses) | Python | planned |
-| `backend/tests/test_errors.py::test_every_error_response_is_problem_json_with_error_and_code` (spec R33) | Python | planned |
+| `backend/tests/test_budgets_create.py`, `test_budgets_read_delete.py`, `test_budgets_update.py`, `test_budgets_spent.py`, `test_budgets_month.py`, `test_budgets_plan_limit.py` — spec R4–R26 (requests, responses, statuses) | Python | exists |
+| `backend/tests/test_budgets_http.py::test_every_error_response_is_problem_json_with_error_and_code` (spec R33), E5 included | Python | exists |
 | `backend/tests/test_openapi_contract.py` — the generated OpenAPI document equals the committed `docs/contracts/fixtures/budgets-openapi.json`. Any schema change shows up as a diff in review. | Python | planned |
 | `tests/budgets-client.test.ts` — the fetch wrapper maps each problem `code` to `{ error, code, limit? }`, and every `code` in the committed OpenAPI document has a Paraglide message | TS (Vitest) | planned |
 | `tests/http-security.test.ts` — "securityHeaders sets the standard set…" pins the current `connect-src`. It must be updated on purpose if a separate origin is chosen. | TS (Vitest) | exists |

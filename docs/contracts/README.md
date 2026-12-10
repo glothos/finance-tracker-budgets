@@ -16,11 +16,12 @@ that enforces it.
 
 ## Reading the "Test" columns
 
-Almost none of these tests exist yet. `backend/` has no test suite, and the
-Node tests run against in-memory PGlite, which does not have the Python-owned
-tables. Each test is marked:
+The Python tests run against a real Postgres test database with both
+migration sets applied. The Node unit tests still run against in-memory
+PGlite, which does not have the Python-owned tables (spec Q24), so Node-side
+tests of Python data use a mock Budgets API. Each test is marked:
 
-- **exists** — in the repository today, at the path given.
+- **exists** / **done** — in the repository today, at the path given.
 - **planned** — to be written; the path and name are the intended ones.
 - **blocked** — cannot be written until an open question is answered (named
   next to it).

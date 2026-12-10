@@ -6,7 +6,9 @@ leaves the process. Building the message and claiming the alert are tested in
 test_alerts.py.
 
 Two modes, chosen by `ALERT_EMAIL_PROVIDER`:
-- `console` (default): writes the message to a stream, makes no HTTP request.
+- `console`: writes the message to a stream, makes no HTTP request.
+
+There is no default: an unset `ALERT_EMAIL_PROVIDER` is refused.
 - `resend`: `POST https://api.resend.com/emails`, needs `RESEND_API_KEY` and
   `ALERT_EMAIL_FROM`.
 
@@ -169,7 +171,7 @@ def test_resend_sender_uses_from_env_and_never_sends_in_test_mode(
     assert request.headers["Idempotency-Key"] == KEY
 
     console = make_sender(
-        EmailSettings(_env_file=tmp_path / "missing.env"),
+        EmailSettings(_env_file=write_env(tmp_path, ALERT_EMAIL_PROVIDER="console")),
         client=no_http(),
         stream=io.StringIO(),
     )
@@ -309,8 +311,21 @@ def test_console_sender_does_not_use_logging(
 # Settings (Q29) and sender selection
 
 
-def test_provider_defaults_to_console(tmp_path: Path) -> None:
-    settings = EmailSettings(_env_file=tmp_path / "missing.env")
+def test_provider_has_no_default(tmp_path: Path) -> None:
+    """An unset mode is refused, even with Resend variables present: Python
+    cannot tell a dev worker from a production worker missing its config,
+    and a silent `console` default would print addresses instead of sending."""
+    with pytest.raises(ValidationError, match="alert_email_provider"):
+        EmailSettings(_env_file=tmp_path / "missing.env")
+    env_file = write_env(
+        tmp_path, RESEND_API_KEY=API_KEY, ALERT_EMAIL_FROM=FROM, APP_BASE_URL=BASE_URL
+    )
+    with pytest.raises(ValidationError, match="alert_email_provider"):
+        EmailSettings(_env_file=env_file)
+
+
+def test_console_mode_set_explicitly_builds_a_console_sender(tmp_path: Path) -> None:
+    settings = EmailSettings(_env_file=write_env(tmp_path, ALERT_EMAIL_PROVIDER="console"))
     assert settings.alert_email_provider == "console"
     sender = make_sender(settings, client=no_http(), stream=io.StringIO())
     assert isinstance(sender, ConsoleSender)
@@ -374,8 +389,11 @@ def test_resend_mode_requires_app_base_url(tmp_path: Path) -> None:
 
 
 def test_console_mode_defaults_the_base_url_like_node(tmp_path: Path) -> None:
-    assert EmailSettings(_env_file=tmp_path / "missing.env").base_url == "http://localhost:3000"
-    env_file = write_env(tmp_path, APP_BASE_URL="https://finance.example/")
+    console = write_env(tmp_path, ALERT_EMAIL_PROVIDER="console")
+    assert EmailSettings(_env_file=console).base_url == "http://localhost:3000"
+    env_file = write_env(
+        tmp_path, ALERT_EMAIL_PROVIDER="console", APP_BASE_URL="https://finance.example/"
+    )
     assert EmailSettings(_env_file=env_file).base_url == "https://finance.example"
 
 
@@ -409,7 +427,9 @@ def test_unknown_provider_is_rejected(tmp_path: Path, provider: str) -> None:
 def test_console_mode_ignores_resend_variables(tmp_path: Path) -> None:
     """A key left in backend/.env does not switch sending on: only
     ALERT_EMAIL_PROVIDER=resend does (contract: never `resend` in dev/tests)."""
-    env_file = write_env(tmp_path, RESEND_API_KEY=API_KEY, ALERT_EMAIL_FROM=FROM)
+    env_file = write_env(
+        tmp_path, ALERT_EMAIL_PROVIDER="console", RESEND_API_KEY=API_KEY, ALERT_EMAIL_FROM=FROM
+    )
     settings = EmailSettings(_env_file=env_file)
     assert settings.alert_email_provider == "console"
     assert isinstance(
