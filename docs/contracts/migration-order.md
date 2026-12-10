@@ -75,7 +75,7 @@ Each pending file runs in one transaction together with its bookkeeping row.
 | The Python API starts against a database whose Python migrations are not applied | Nothing stops it today; the first query fails with "relation budgets does not exist" → `500`. The Node side has `assertSchemaUpToDate` for this; Python has no equivalent yet. | Nothing today. Proposed: API startup and `GET /health/ready` fail unless every file in `backend/migrations/` is in `python_migrations` with a matching checksum. |
 | The Node app is deployed and migrates at startup, but nobody runs step 2 | Budgets API is broken or stale while the rest of the app works. | Nothing. The `Dockerfile` copies only `drizzle/`, and CI (`.github/workflows/ci.yml`) has no Postgres, no uv and no Python step. |
 | `migrate-all.sh` is run with a different `DATABASE_URL` than the app uses | Each half uses whatever it resolves: Drizzle reads the repo-root `.env.local` / `.env`, the Python steps read `backend/.env`, and the process environment overrides both. They agree only if both files name the same database, or the variable is exported for the whole script. | Convention |
-| Migrations are run in `TEST_MODE` | The Node side ignores `DATABASE_URL` and migrates in-memory PGlite; the Python runner has no notion of `TEST_MODE` and migrates whatever `DATABASE_URL` it resolves. | Nothing in the runner. The Python tests avoid it by migrating their own throwaway database (`backend/tests/testdb.py`). |
+| Migrations are run in `TEST_MODE` | Both sides migrate whatever `DATABASE_URL` they resolve; Node uses in-memory PGlite only when `DATABASE_URL` is unset or empty (unit tests). | E2E passes its test database explicitly to `migrate-all.sh` and both servers (`tests/e2e/global-setup.ts`, `playwright.config.ts`). The Python tests migrate their own throwaway database (`backend/tests/testdb.py`). |
 
 ## Tests
 
@@ -90,7 +90,7 @@ Each pending file runs in one transaction together with its bookkeeping row.
 | `backend/tests/test_migrate.py::test_modified_applied_file_is_an_error` | Python | planned |
 | `backend/tests/test_migrate.py::test_failed_migration_leaves_no_partial_state` | Python | planned |
 | `tests/drizzle-boundary.test.ts` — "Drizzle never depends on Python-owned tables": no line in `drizzle/*.sql` or `src/db/schema.ts` names `budgets`, `budget_alerts`, `budget_alert_runs`, `python_migrations` or a Procrastinate table (whole, case-sensitive identifiers). Static, runs without a database, and is the only thing that catches a Drizzle → Python dependency before it reaches a fresh environment. | TS (Vitest) | exists |
-| Fresh-database run of `migrate-all.sh` in CI, then both test suites | CI | blocked (spec Q24, Q25): CI has no Postgres yet |
+| Fresh-database run of `migrate-all.sh`, then the E2E suite on that database (`tests/e2e/global-setup.ts`) | E2E | exists locally; in CI blocked (spec Q25): CI has no Postgres yet |
 | `backend/tests/test_health.py::test_ready_is_503_when_python_migrations_are_pending` | Python | planned |
 
 ## Open
@@ -98,5 +98,6 @@ Each pending file runs in one transaction together with its bookkeeping row.
 - Who runs step 2 in production and in CI (spec Q25).
 - Whether the Python API refuses to start on pending migrations (proposed
   above).
-- How Node's unit tests and E2E get a database that has the Python tables
-  (spec Q24). The Python tests already use their own throwaway database.
+- How Node's unit tests get a database that has the Python tables. E2E
+  already uses a fresh Postgres test database with every migration applied
+  (spec Q24); the Python tests use their own throwaway database.

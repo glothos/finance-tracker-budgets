@@ -154,7 +154,7 @@ data export need the API, and only the emails need the worker.
 | TypeScript unit tests (Vitest) | `pnpm run test` | Nothing running. In-memory PGlite; the Budgets API is a mock HTTP server (`tests/helpers/mock-budgets-api.ts`). |
 | Python tests (pytest) | `cd backend && uv run pytest` | Postgres running and a role with `CREATEDB`. Each run creates a throwaway database `budgets_test_<random>` on the server of `TEST_DATABASE_URL` (or `DATABASE_URL`), applies all three migration steps to it and drops it. The dev database is never queried. |
 | Python lint | `cd backend && uv run ruff check .` | Nothing running. |
-| E2E (Playwright) | `pnpm exec playwright install chromium` once, then `pnpm run test:e2e` | Port 3000 free: stop `pnpm run dev` first. Playwright builds the app and runs it in `TEST_MODE` on in-memory PGlite. No Postgres and no Python: the budgets spec answers the API with an in-browser fake (`tests/e2e/budgets-api-fake.ts`). |
+| E2E (Playwright) | `pnpm exec playwright install chromium` once, then `pnpm run test:e2e` | Ports 3000 and 3999 free: stop `pnpm run dev` first. Postgres running on `127.0.0.1:5432` (role `postgres`, or set `E2E_DATABASE_URL`; the database name must end in `_test`) and `uv` installed. Playwright drops and recreates a Postgres test database `finance_test` (`E2E_DATABASE_URL`), runs `./migrate-all.sh` against it (`tests/e2e/global-setup.ts`), then starts the real Python API (uvicorn, port 3999) and the Node app in `TEST_MODE` on that same database. The alert worker does not run. |
 | Everything on the TypeScript side | `pnpm run check` | Typecheck, lint, unit and E2E. It does not run the Python tests. |
 
 The cross-language token fixture
@@ -204,15 +204,12 @@ If there is time:
 
 Not built yet:
 
-- **E2E against the real stack (spec Q24).** Playwright runs the Node app on
-  in-memory PGlite, which has no Python tables, so no E2E test reaches the
-  real API or worker. `tests/e2e/budgets.spec.ts` runs against the in-browser
-  fake, and the export spec sees empty budgets from a `TEST_MODE` stub. Still
-  blocked by this: an E2E test of the over-budget email (the worker would
-  also have to run under Playwright, Q30), deleting a category that has a
-  budget, the real export, and a Node test of `hardDeleteUser` with budget
-  rows. Today only the Python tests cover that cascade, in the same order
-  the Node function uses.
+- **The alert worker under E2E (spec Q30).** Playwright runs the real
+  Budgets API and the Node app on one Postgres test database (spec Q24), but
+  not the worker, and `/test-emails` cannot see Python-sent mail, so the
+  over-budget email has no E2E test. Node's unit tests still run on
+  in-memory PGlite, so a Node unit test of `hardDeleteUser` with budget rows
+  is still missing; the Python tests cover that cascade.
 - **Dockerfile and CI (spec Q25).** The `Dockerfile` and
   `.github/workflows/ci.yml` build and test only the Node app. Decided but
   not built: one Python image with three roles (a one-off migration job, the

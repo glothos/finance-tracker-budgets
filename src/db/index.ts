@@ -4,17 +4,23 @@ import { runMigrations } from "./migrate.ts";
 import { logger } from "#/server/logger";
 
 // Driver selection (one dialect — Postgres — three deployment shapes):
-//   - DATABASE_URL set (postgres://…)  → node-postgres pool (production/managed PG)
-//   - TEST_MODE=1                      → in-memory PGlite (unit tests, E2E dev server)
+//   - DATABASE_URL set (postgres://…)  → node-postgres pool (production/managed
+//                                        PG, and the E2E server on its own
+//                                        test database, shared with the
+//                                        Python Budgets API)
+//   - TEST_MODE=1                      → in-memory PGlite (unit tests)
 //   - otherwise                        → persistent PGlite at ./data/pg (local dev)
+//
+// DATABASE_URL wins over TEST_MODE: E2E runs TEST_MODE (test-only routes,
+// captured emails) against a real Postgres test database. Unit tests set
+// DATABASE_URL to "" (tests/setup.ts) so they stay on in-memory PGlite
+// whatever the local .env files say.
 
 /** Canonical DB type — PGlite databases are query-API compatible. */
 export type Db = NodePgDatabase<typeof schema>;
 
 async function createDb(): Promise<Db> {
-  // TEST_MODE wins over DATABASE_URL: tests must be hermetic and never
-  // touch a real database, whatever the local .env says.
-  const url = process.env.TEST_MODE === "1" ? undefined : process.env.DATABASE_URL;
+  const url = process.env.DATABASE_URL;
   if (url) {
     if (!url.startsWith("postgres")) {
       throw new Error(

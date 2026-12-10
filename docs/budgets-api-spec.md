@@ -508,12 +508,13 @@ existing Postgres.
   - In the zip: `export.json` gets `budgets` and `budgetAlerts`, plus
     `budgets.csv` and `budget_alerts.csv`.
   - `TEST_MODE` without `BUDGETS_API_URL`: Node uses an in-process stub
-    that returns empty lists, so E2E runs without the Python API (Q24).
+    that returns empty lists. E2E sets `BUDGETS_API_URL` and exports from
+    the real API (Q24).
     Production requires `BUDGETS_API_URL` at boot.
 - **Deletion:** no endpoint. `budgets.user_id` and `budget_alerts.budget_id`
   cascade, so `hardDeleteUser` removes them implicitly after the grace period.
   *(Decided.)* Covered by `backend/tests/test_user_deletion.py` (in
-  `hardDeleteUser`'s order; the real Node function is blocked by Q24) and
+  `hardDeleteUser`'s order; a Node unit test of the real function still needs a Postgres database with the Python tables, Q24) and
   R20.
 - **What survives a deletion.** Verified by
   `test_after_worker_run_and_delete_no_user_id_or_email_survives`: after a
@@ -1136,7 +1137,7 @@ default this spec is written against.
 | <a id="q21"></a>Q21 | **Who sends the email** (ADR 0002). In `TEST_MODE`, emails are captured in the Node process's memory, so an email sent by Python directly is invisible to the E2E suite. | **Decided:** Python (the alert worker) sends through Resend, From address from an env variable ([contracts/email.md](contracts/email.md)). Consequence: the E2E suite's `/test-emails` cannot see these emails (Q24). |
 | Q22 | **Env variable name for the free limit** (ADR 0002). | `BILLING_FREE_MAX_BUDGETS`, on the Node side (the limit travels in the token). |
 | Q23 | **Session revocation.** Check `users.session_version` on each request, or accept the delay up to token expiry (ADR 0002 consequence)? | **Decided:** checked on every request through the token's `sv` claim (C3, R3b). |
-| Q24 | **Test database and how E2E reaches the Python API** (ADR 0001). `TEST_MODE` still uses in-memory PGlite, which has no `budgets` tables. | Partly decided. The Python tests create their own throwaway Postgres database (`backend/tests/testdb.py`). Node's unit tests and E2E still run on in-memory PGlite, so they reach budget data through a mock or an in-browser fake of the API. Undecided: a shared test database and running the API under Playwright. Blocks R20's Node-side counterpart and all E2E coverage of the real API. |
+| Q24 | **Test database and how E2E reaches the Python API** (ADR 0001). `TEST_MODE` still uses in-memory PGlite, which has no `budgets` tables. | Decided for E2E. Playwright drops and recreates a Postgres test database `finance_test`, runs `migrate-all.sh` on it (`tests/e2e/global-setup.ts`), and starts the real Budgets API (uvicorn) and the Node app on that one database; `DATABASE_URL` wins over `TEST_MODE` in `src/db/index.ts`. The Python tests create their own throwaway database (`backend/tests/testdb.py`). Node's unit tests still run on in-memory PGlite and reach budget data through a mock of the API, which leaves R20's Node-side counterpart open. |
 | <a id="q25"></a>Q25 | **Deployment.** The `Dockerfile` and CI build only the Node app; nothing runs the Python migrations or the API in production or CI. | **Decided:** one Python image, three roles: a one-off migration job (Drizzle → Python runner → Procrastinate schema), the API service, and a **separate** `procrastinate worker` service. Dockerfile/CI changes not designed yet. See [contracts/migration-order.md](contracts/migration-order.md). |
 
 ### From the alert worker decision

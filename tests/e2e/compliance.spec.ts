@@ -60,10 +60,10 @@ test.describe("Data export", () => {
     ).toContain("Main");
     expect(files["transactions.csv"]).toBeDefined();
     expect(files["categories.csv"]).toBeDefined();
-    // Budgets come from the Python Budgets API (spec E5). E2E runs in
-    // TEST_MODE without it (spec Q24), so Node's empty stub answers: the
-    // keys and files are present and empty. Real budget data and the
-    // "API down → 503" path are covered by unit tests until Q24 is decided.
+    // Budgets come from the real Python Budgets API (spec E5). This user has
+    // none, so the keys and files are present and empty; exported budget
+    // rows are covered in budgets.spec.ts, the "API down → 503" path by
+    // unit tests.
     expect(json.budgets).toEqual([]);
     expect(json.budgetAlerts).toEqual([]);
     expect(files["budgets.csv"]).toBeDefined();

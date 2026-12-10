@@ -75,13 +75,16 @@ Node code (e.g. compliance export/delete) could not touch the Python-owned
 to the Drizzle-owned ones; there is no separate `budgets` schema. Ownership
 is per table (see [contracts/python-to-ts-owned-tables.md](contracts/python-to-ts-owned-tables.md)).
 
-*As built (the test migration has not happened yet):* Node's unit tests and
-the E2E server still run on in-memory PGlite (`TEST_MODE` wins over
-`DATABASE_URL` in `src/db/index.ts`), PGlite is still the fallback when
-`DATABASE_URL` is unset, and `pnpm run check` and CI need no Postgres. Only
-the Python tests run on real Postgres, in a throwaway database created per
-pytest session (`backend/tests/testdb.py`). Node-side tests reach budget
-data through a mock or fake of the API instead (spec Q24).
+*As built:* `DATABASE_URL` wins over `TEST_MODE` in `src/db/index.ts`.
+The E2E suite runs on real Postgres: Playwright drops and recreates the test
+database `finance_test`, runs `migrate-all.sh` against it
+(`tests/e2e/global-setup.ts`), and starts the Python Budgets API and the
+Node app (in `TEST_MODE`, for the test-only routes and email capture) on
+that one database (spec Q24). Node's unit tests still run on in-memory
+PGlite (`tests/setup.ts` sets `DATABASE_URL` to `""`) and reach budget data
+through a mock of the API; PGlite is still the fallback when `DATABASE_URL`
+is unset. The Python tests use a throwaway database per pytest session
+(`backend/tests/testdb.py`). CI has no Postgres yet (spec Q25).
 
 **Alternatives considered for the test database:**
 
