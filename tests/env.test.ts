@@ -34,6 +34,7 @@ describe("env validation", () => {
       SESSION_SECRET: STRONG_SECRET,
       BUDGETS_TOKEN_SECRET: STRONG_BUDGETS_SECRET,
       BUDGETS_API_URL: "http://budgets:8000",
+      BUDGETS_API_PUBLIC_URL: "https://budgets.example.com",
       ...PROD_EMAIL_ENV,
     });
     expect(env.isProduction).toBe(true);
@@ -47,6 +48,7 @@ describe("env validation", () => {
       NODE_ENV: "production",
       SESSION_SECRET: STRONG_SECRET,
       BUDGETS_API_URL: "http://budgets:8000",
+      BUDGETS_API_PUBLIC_URL: "https://budgets.example.com",
       ...PROD_EMAIL_ENV,
     };
     expect(() => validateEnv(base)).toThrow(/BUDGETS_TOKEN_SECRET must be set/);
@@ -117,6 +119,7 @@ describe("env validation", () => {
       NODE_ENV: "production",
       SESSION_SECRET: STRONG_SECRET,
       BUDGETS_TOKEN_SECRET: STRONG_BUDGETS_SECRET,
+      BUDGETS_API_PUBLIC_URL: "https://budgets.example.com",
       ...PROD_EMAIL_ENV,
     };
     expect(() => validateEnv(prod)).toThrow(/BUDGETS_API_URL must be set in production/);
@@ -125,6 +128,55 @@ describe("env validation", () => {
     ).toBe("http://budgets:8000");
     // A production build run under TEST_MODE (E2E) may leave it unset.
     expect(validateEnv({ ...prod, TEST_MODE: "1" }).budgetsApiUrl).toBeNull();
+  });
+
+  // docs/contracts/shared-config.md: the browser-facing origin (spec Q15),
+  // separate from the server-to-server BUDGETS_API_URL. Origin only, because
+  // it goes into the CSP's connect-src.
+  it("parses BUDGETS_API_PUBLIC_URL as an origin and fails closed in production without it", () => {
+    expect(validateEnv({}).budgetsApiPublicUrl).toBeNull();
+    expect(validateEnv({ BUDGETS_API_PUBLIC_URL: "" }).budgetsApiPublicUrl).toBeNull();
+    expect(
+      validateEnv({ BUDGETS_API_PUBLIC_URL: "http://127.0.0.1:3001" })
+        .budgetsApiPublicUrl,
+    ).toBe("http://127.0.0.1:3001");
+    // Trailing slashes dropped; default port and case normalized by URL.
+    expect(
+      validateEnv({ BUDGETS_API_PUBLIC_URL: "HTTPS://Budgets.Example.com:443//" })
+        .budgetsApiPublicUrl,
+    ).toBe("https://budgets.example.com");
+    for (const bad of [
+      "budgets.example.com",
+      "ftp://budgets.example.com",
+      "not a url",
+      "https://budgets.example.com/budgets-api/v1",
+      "https://budgets.example.com/?x=1",
+      "https://budgets.example.com/#x",
+      "https://user:pw@budgets.example.com",
+    ]) {
+      expect(() => validateEnv({ BUDGETS_API_PUBLIC_URL: bad }), bad).toThrow(
+        /BUDGETS_API_PUBLIC_URL must be an http\(s\) origin without a path/,
+      );
+    }
+    // Independent of the server-to-server URL.
+    const both = validateEnv({
+      BUDGETS_API_URL: "http://budgets:8000",
+      BUDGETS_API_PUBLIC_URL: "https://budgets.example.com",
+    });
+    expect(both.budgetsApiUrl).toBe("http://budgets:8000");
+    expect(both.budgetsApiPublicUrl).toBe("https://budgets.example.com");
+
+    const prod = {
+      NODE_ENV: "production",
+      SESSION_SECRET: STRONG_SECRET,
+      BUDGETS_TOKEN_SECRET: STRONG_BUDGETS_SECRET,
+      BUDGETS_API_URL: "http://budgets:8000",
+      ...PROD_EMAIL_ENV,
+    };
+    expect(() => validateEnv(prod)).toThrow(
+      /BUDGETS_API_PUBLIC_URL must be set in production/,
+    );
+    expect(validateEnv({ ...prod, TEST_MODE: "1" }).budgetsApiPublicUrl).toBeNull();
   });
 
   it("validates the free-plan budget limit", () => {

@@ -7,8 +7,17 @@
  * because TanStack Start hydration and Vite inject inline tags; everything
  * else is locked to same-origin. `ws:`/`wss:` in connect-src keeps Vite HMR
  * working in dev.
+ *
+ * `budgetsApiOrigin` is the Python Budgets API's public origin
+ * (BUDGETS_API_PUBLIC_URL, spec Q15): the browser calls it directly, so it
+ * is the one extra `connect-src` source. Nothing else is widened.
  */
-export function securityHeaders(isProd: boolean): Record<string, string> {
+export function securityHeaders(
+  isProd: boolean,
+  budgetsApiOrigin: string | null = null,
+): Record<string, string> {
+  const connectSrc = ["'self'", "ws:", "wss:"];
+  if (budgetsApiOrigin) connectSrc.push(budgetsApiOrigin);
   const headers: Record<string, string> = {
     "Content-Security-Policy": [
       "default-src 'self'",
@@ -16,7 +25,7 @@ export function securityHeaders(isProd: boolean): Record<string, string> {
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob:",
       "font-src 'self' data:",
-      "connect-src 'self' ws: wss:",
+      `connect-src ${connectSrc.join(" ")}`,
       "object-src 'none'",
       "base-uri 'self'",
       "frame-ancestors 'none'",

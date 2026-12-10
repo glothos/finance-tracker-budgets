@@ -53,11 +53,17 @@ const csrfMiddleware = createMiddleware().server(({ next, request }) => {
 });
 
 // Adds standard security headers (CSP, nosniff, frame denial, referrer
-// policy, HSTS in prod) to every response.
+// policy, HSTS in prod) to every response. The Budgets API origin comes from
+// the validated env, loaded by dynamic import for the client-bundle reason
+// above.
 const securityHeadersMiddleware = createMiddleware().server(
   async ({ next }) => {
     const result = await next();
-    const headers = securityHeaders(process.env.NODE_ENV === "production");
+    const { env } = await import("#/server/env");
+    const headers = securityHeaders(
+      process.env.NODE_ENV === "production",
+      env.budgetsApiPublicUrl,
+    );
     for (const [name, value] of Object.entries(headers)) {
       result.response.headers.set(name, value);
     }

@@ -22,6 +22,7 @@ const envSchema = z.object({
   SESSION_SECRET: z.string().optional(),
   BUDGETS_TOKEN_SECRET: z.string().optional(),
   BUDGETS_API_URL: z.string().optional(),
+  BUDGETS_API_PUBLIC_URL: z.string().optional(),
   AI_PROVIDER: z.string().optional(),
   AI_API_KEY: z.string().optional(),
   AI_BASE_URL: z.string().optional(),
@@ -64,6 +65,13 @@ export interface ValidatedEnv {
    * null = not configured: TEST_MODE answers with an empty stub, anywhere
    * else every data export fails. Required in production. */
   budgetsApiUrl: string | null;
+  /** Browser-facing origin of the Python Budgets API (`scheme://host[:port]`,
+   * no path), separate from the app's origin (spec Q15). Added to the page's
+   * CSP `connect-src` and handed to the client, which appends
+   * `/budgets-api/v1`. Never the server-to-server `budgetsApiUrl`.
+   * null = not configured: the Budgets page shows an error state. Required in
+   * production unless TEST_MODE. */
+  budgetsApiPublicUrl: string | null;
   email: {
     /** "console" logs emails to stdout (dev); "test" captures them in memory
      * for E2E assertions; "resend" sends via the Resend API. */
@@ -110,6 +118,31 @@ export interface ValidatedEnv {
      * Budgets API as the token's maxBudgets claim. */
     freeMaxBudgets: number;
   };
+}
+
+function parsePublicOrigin(raw: string): string {
+  const fail = (): never => {
+    throw new Error(
+      "BUDGETS_API_PUBLIC_URL must be an http(s) origin without a path, e.g. https://budgets.example.com.",
+    );
+  };
+  let url: URL;
+  try {
+    url = new URL(raw.replace(/\/+$/, ""));
+  } catch {
+    return fail();
+  }
+  if (
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash ||
+    url.username ||
+    url.password
+  ) {
+    return fail();
+  }
+  return url.origin;
 }
 
 /**
@@ -222,6 +255,17 @@ export function validateEnv(raw: Record<string, string | undefined>): ValidatedE
     throw new Error("BUDGETS_API_URL must be set in production. Refusing to boot.");
   }
 
+  // Public origin the browser calls (spec Q15, separate origin). Origin only:
+  // it goes into the CSP, where a path would silently narrow the source.
+  let budgetsApiPublicUrl: string | null = null;
+  if (parsed.BUDGETS_API_PUBLIC_URL) {
+    budgetsApiPublicUrl = parsePublicOrigin(parsed.BUDGETS_API_PUBLIC_URL);
+  } else if (isProduction && !isTestMode) {
+    throw new Error(
+      "BUDGETS_API_PUBLIC_URL must be set in production. Refusing to boot.",
+    );
+  }
+
   // AI provider: explicit AI_PROVIDER wins; otherwise an API key implies the
   // hosted backend and a bare base URL implies self-hosted llama.cpp.
   let aiProvider: "openrouter" | "llamacpp";
@@ -299,6 +343,7 @@ export function validateEnv(raw: Record<string, string | undefined>): ValidatedE
     sessionSecret,
     budgetsTokenSecret,
     budgetsApiUrl,
+    budgetsApiPublicUrl,
     email: {
       provider: emailProvider,
       resendApiKey: parsed.RESEND_API_KEY,

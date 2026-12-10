@@ -8,7 +8,7 @@ that enforces it.
 | Boundary | File | State of the contract |
 |---|---|---|
 | TS → Python token | [ts-to-python-token.md](ts-to-python-token.md) | Proposed. ADR 0002 fixes the idea, not the fields. |
-| Browser → Python API | [browser-to-python-api.md](browser-to-python-api.md) | Proposed. Blocked by the current CSP until the origin question is settled. |
+| Browser → Python API | [browser-to-python-api.md](browser-to-python-api.md) | Proposed paths and fields. Origin decided: separate origin with CORS (spec Q15); the page CSP allows `BUDGETS_API_PUBLIC_URL`. Client and page implemented. |
 | Python → TS-owned tables | [python-to-ts-owned-tables.md](python-to-ts-owned-tables.md) | Decided (ADR 0002 §3). Column list derived from the spec. |
 | Migration order | [migration-order.md](migration-order.md) | Decided (CLAUDE.md, ADR 0002 §5). Partly enforced in code today. |
 | Shared config | [shared-config.md](shared-config.md) | Mixed: `DATABASE_URL` exists; the rest is proposed. |

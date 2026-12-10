@@ -51,6 +51,11 @@ export default defineConfig({
       // Email links inside captured test emails must point at the same
       // origin the browser drives.
       APP_BASE_URL: "http://127.0.0.1:3000",
+      // Public origin of the Budgets API (spec Q15). Nothing listens there:
+      // budgets specs answer it with page.route() (tests/e2e/budgets-api-fake.ts)
+      // until E2E can run the real Python API (spec Q24). Setting it puts the
+      // origin in the CSP connect-src, as in production.
+      BUDGETS_API_PUBLIC_URL: "http://127.0.0.1:3999",
     },
     stdout: "pipe",
     stderr: "pipe",

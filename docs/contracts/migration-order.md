@@ -84,7 +84,7 @@ Each pending file runs in one transaction together with its bookkeeping row.
 | `backend/tests/test_migrate.py::test_applies_in_order_and_is_idempotent` — after Drizzle: applies `0001`, second run reports nothing to apply | Python | planned |
 | `backend/tests/test_migrate.py::test_modified_applied_file_is_an_error` | Python | planned |
 | `backend/tests/test_migrate.py::test_failed_migration_leaves_no_partial_state` | Python | planned |
-| `tests/db-migrate.test.ts` — new case: no file in `drizzle/*.sql` and nothing in `src/db/schema.ts` mentions `budgets`, `budget_alerts` or `python_migrations`. Static, runs without a database, and is the only thing that catches a Drizzle → Python dependency before it reaches a fresh environment. | TS (Vitest) | planned |
+| `tests/drizzle-boundary.test.ts` — "Drizzle never depends on Python-owned tables": no line in `drizzle/*.sql` or `src/db/schema.ts` names `budgets`, `budget_alerts`, `budget_alert_runs`, `python_migrations` or a Procrastinate table (whole, case-sensitive identifiers). Static, runs without a database, and is the only thing that catches a Drizzle → Python dependency before it reaches a fresh environment. | TS (Vitest) | exists |
 | Fresh-database run of `migrate-all.sh` in CI, then both test suites | CI | blocked (spec Q24, Q25): CI has no Postgres yet |
 | `backend/tests/test_health.py::test_ready_is_503_when_python_migrations_are_pending` | Python | planned |
 

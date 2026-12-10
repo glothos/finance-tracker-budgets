@@ -19,6 +19,30 @@ describe("http security", () => {
     expect(prod["Strict-Transport-Security"]).toContain("max-age=");
   });
 
+  // docs/contracts/browser-to-python-api.md: the Budgets API is on its own
+  // origin (spec Q15), so it is the one extra connect-src source.
+  it("connect-src is self + HMR sockets, plus the Budgets API origin when set", () => {
+    const connectSrc = (csp: string | undefined) =>
+      csp
+        ?.split("; ")
+        .find((d) => d.startsWith("connect-src "));
+    expect(connectSrc(securityHeaders(false)["Content-Security-Policy"])).toBe(
+      "connect-src 'self' ws: wss:",
+    );
+    expect(
+      connectSrc(securityHeaders(true, null)["Content-Security-Policy"]),
+    ).toBe("connect-src 'self' ws: wss:");
+    const withApi = securityHeaders(true, "https://budgets.example.com")[
+      "Content-Security-Policy"
+    ];
+    expect(connectSrc(withApi)).toBe(
+      "connect-src 'self' ws: wss: https://budgets.example.com",
+    );
+    // Only connect-src is widened.
+    expect(withApi?.match(/budgets\.example\.com/g)).toHaveLength(1);
+    expect(withApi).toContain("default-src 'self'");
+  });
+
   it("rejects provably cross-site state-changing requests", () => {
     expect(
       isForbiddenCrossSite(

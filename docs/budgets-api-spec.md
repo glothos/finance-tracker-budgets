@@ -132,11 +132,13 @@ name stays `maxBudgets` because TypeScript computes the value.
 
 ## Endpoints
 
-Paths are **proposed**. Base path: `/budgets-api/v1`. The prefix is chosen so
-the API can be served on the same origin as the app without colliding with a
-Node route (Node already owns `/api/export-data` and `/api/stripe-webhook`).
-Whether it is same-origin or a separate origin is open
-([Q15](#q15), [contracts/browser-to-python-api.md](contracts/browser-to-python-api.md)).
+Paths are **proposed**. Base path: `/budgets-api/v1`. The prefix is kept
+even though the API is served on its own origin, separate from the app
+(**decided**, [Q15](#q15),
+[contracts/browser-to-python-api.md](contracts/browser-to-python-api.md)): it
+leaves room to route the API under the app's origin later without colliding
+with a Node route (Node already owns `/api/export-data` and
+`/api/stripe-webhook`), and every client already builds paths with it.
 
 All endpoints except health require `Authorization: Bearer <token>`.
 Request and response bodies are `application/json`; error bodies are
@@ -195,8 +197,7 @@ Notes:
   exposed header `Location`; preflight cached 600 s. Credentials are never
   allowed (the token is a header, not a cookie). Error responses carry the
   same CORS headers, so the client can read the problem document. Other
-  origins get no CORS headers. With same-origin routing ([Q15](#q15)) the
-  browser does not use CORS at all.
+  origins get no CORS headers.
 
 ## Errors
 
@@ -1129,7 +1130,7 @@ default this spec is written against.
 | ID | Question | Default in this spec |
 |---|---|---|
 | Q20 | **Token format and lifecycle** (ADR 0002). | **Decided:** see [Token](#token) and [contracts/ts-to-python-token.md](contracts/ts-to-python-token.md). |
-| <a id="q15"></a>Q15 | **Where the browser reaches the API.** The app's CSP is `connect-src 'self' ws: wss:` (`src/lib/http-security.ts`), so a browser call to a second origin is blocked today. | Same origin under `/budgets-api/` via a reverse proxy; see [contracts/browser-to-python-api.md](contracts/browser-to-python-api.md). |
+| <a id="q15"></a>Q15 | **Where the browser reaches the API.** The app's CSP is `connect-src 'self' ws: wss:` (`src/lib/http-security.ts`), so a browser call to a second origin is blocked today. | **Decided:** separate origin. The browser calls the API at `BUDGETS_API_PUBLIC_URL` + `/budgets-api/v1`, with CORS (`CORS_ORIGINS` lists the app origin) and that origin added to the page's `connect-src`. No reverse proxy. See [contracts/browser-to-python-api.md](contracts/browser-to-python-api.md) and [contracts/shared-config.md](contracts/shared-config.md). |
 | <a id="q21"></a>Q21 | **Who sends the email** (ADR 0002). In `TEST_MODE`, emails are captured in the Node process's memory, so an email sent by Python directly is invisible to the E2E suite. | **Decided:** Python (the alert worker) sends through Resend, From address from an env variable ([contracts/email.md](contracts/email.md)). Consequence: the E2E suite's `/test-emails` cannot see these emails (Q24). |
 | Q22 | **Env variable name for the free limit** (ADR 0002). | `BILLING_FREE_MAX_BUDGETS`, on the Node side (the limit travels in the token). |
 | Q23 | **Session revocation.** Check `users.session_version` on each request, or accept the delay up to token expiry (ADR 0002 consequence)? | **Decided:** checked on every request through the token's `sv` claim (C3, R3b). |

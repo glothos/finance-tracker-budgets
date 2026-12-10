@@ -5,7 +5,8 @@ in both codebases. Two processes with separate config loaders means a value
 can be right on one side and wrong on the other with no error.
 
 - **Exists today:** `DATABASE_URL` and `BUDGETS_TOKEN_SECRET` (read by
-  both), `BILLING_FREE_MAX_BUDGETS` (Node only).
+  both), `BILLING_FREE_MAX_BUDGETS`, `BUDGETS_API_URL` and
+  `BUDGETS_API_PUBLIC_URL` (Node only), `CORS_ORIGINS` (Python only).
 - **Proposed:** every other variable name below.
 
 ## Owner
@@ -33,7 +34,9 @@ can be right on one side and wrong on the other with no error.
 | Variable | Read by | The other side depends on it because |
 |---|---|---|
 | `BILLING_FREE_MAX_BUDGETS` (default `3`, positive integer) | Node (`env.billing.freeMaxBudgets` → `Entitlements.maxBudgets`) | Python enforces the number, received as the token's `maxBudgets` claim. Python has no limit setting of its own. |
-| `BUDGETS_API_URL` | Node | Server-to-server base URL (`http(s)://host[:port]`, no path) for the GDPR export call (spec E5). Required in production. Unset in `TEST_MODE`: Node answers the export call with an in-process empty stub (no Python API under E2E, spec Q24). Unset anywhere else: every data export fails. Not needed by the browser if the API is same-origin. |
+| `BUDGETS_API_URL` | Node | **Server-to-server only.** Base URL (`http(s)://host[:port]`, no path) for the GDPR export call (spec E5). Required in production. Unset in `TEST_MODE`: Node answers the export call with an in-process empty stub (no Python API under E2E, spec Q24). Unset anywhere else: every data export fails. Never sent to the browser and never put in the CSP: it may be an internal address (e.g. `http://budgets:8000`). The browser uses `BUDGETS_API_PUBLIC_URL`. |
+| `BUDGETS_API_PUBLIC_URL` | Node (`env.budgetsApiPublicUrl`) | **Browser-facing.** The API's public origin (`http(s)://host[:port]`, no path, trailing slashes dropped), separate from the app's origin (spec Q15). Node adds it to the page's `connect-src` (`src/start.ts`) and hands it to the client as `apiUrl` in the `getBudgetsToken` result; the client appends `/budgets-api/v1`. Anything with a path, query, fragment or credentials stops Node at boot. May equal `BUDGETS_API_URL` when the API has one public address, but is set separately. Python must list the app's origin in `CORS_ORIGINS` for it to work. Required in production; unset outside production, the Budgets page cannot reach the API. |
+| `CORS_ORIGINS` | Python (`Settings.cors_origins`) | **Browser-facing.** Page origins allowed to call the API: exact `scheme://host[:port]`, comma-separated or a JSON list, no wildcard, no path; invalid value stops the API at startup. Default `http://localhost:3000` (development only). Must contain the app's origin, i.e. the origin of Node's `APP_BASE_URL`. Not read by Node. |
 | `APP_BASE_URL` | Node (email links, required in production); Python alert worker (`EmailSettings`, link in the over-budget email) | Same value on both sides, set separately (repo-root `.env.local` / `backend/.env`). Text only: the worker never requests it. Python requires it when `ALERT_EMAIL_PROVIDER=resend`; in console mode it falls back to Node's development default `http://localhost:3000`. |
 | `EMAIL_FROM` | Node | Python sends the over-budget email itself through Resend ([email.md](email.md)). Python reads `ALERT_EMAIL_FROM` instead and never falls back to this; set both to the same address (spec Q29, decided). |
 | `RESEND_API_KEY` | Node (`EMAIL_PROVIDER=resend`); Python alert worker (`ALERT_EMAIL_PROVIDER=resend`, spec Q29) | Same variable name on both sides, set separately (repo-root `.env.local` / `backend/.env`). May be the same key or a separate Resend key. |
@@ -64,6 +67,8 @@ can be right on one side and wrong on the other with no error.
 | `BUDGETS_TOKEN_SECRET` unset or shorter than 32 characters | Node: refuses to boot in production; in development falls back to `DEV_BUDGETS_TOKEN_SECRET`. Python: refuses to start in every environment (no fallback); copying `backend/.env.example` gives the dev value. |
 | `DATABASE_URL` differs between the processes | Budgets are written to a different database than the app reads. Foreign keys reject budgets for users that do not exist there, so it shows up as `401` for every user (the token's user is not found). |
 | `DATABASE_URL` set only in the repo-root `.env.local` | Python refuses to start: it does not read that file. Set it in `backend/.env` too. |
+| `CORS_ORIGINS` does not contain the app's origin (e.g. production left on the default) | Every browser call to the API fails its preflight; the client sees a network error. Server-to-server calls (`BUDGETS_API_URL`) are unaffected, so the data export still works. |
+| `BUDGETS_API_PUBLIC_URL` unset, wrong, or set to an internal `BUDGETS_API_URL` value | The browser calls an unreachable or CSP-blocked host; the Budgets page shows an error state. |
 | `BILLING_FREE_MAX_BUDGETS` is not a positive integer | Node refuses to start (same policy as `BILLING_FREE_MAX_ACCOUNTS`). |
 | The UI hardcodes `3` | It shows the wrong number when the variable changes. The number must come from `Entitlements` or the API (`max_budgets`, `limit`). |
 | A variable is added to a loader and not to its `.env.example` (`.env.example` for Node, `backend/.env.example` for Python) | Nothing fails; the next person cannot discover it. |
@@ -76,9 +81,11 @@ can be right on one side and wrong on the other with no error.
 | `tests/env.test.ts` — existing cases for `SESSION_SECRET`, email and billing config | TS (Vitest) | exists |
 | `tests/env.test.ts` — `BUDGETS_TOKEN_SECRET` required and strong in production, differs from `SESSION_SECRET`, dev fallback; `BILLING_FREE_MAX_BUDGETS` default 3, rejects `0`, `-1`, `1.5`, `abc` | TS (Vitest) | exists |
 | `tests/env.test.ts` — `BUDGETS_API_URL` parsed (http(s) only, trailing slashes dropped), required in production unless `TEST_MODE` | TS (Vitest) | exists |
+| `tests/env.test.ts` — `BUDGETS_API_PUBLIC_URL` parsed to an origin (http(s) only; path, query, fragment, credentials rejected; trailing slashes dropped), independent of `BUDGETS_API_URL`, required in production unless `TEST_MODE` | TS (Vitest) | exists |
+| `backend/tests/test_settings.py::test_cors_origins_*`, `::test_invalid_cors_origin_is_rejected` — default, list parsing, rejects wildcard/path | Python | exists |
 | `backend/tests/test_worker_startup.py` (spec R45) and `test_email_sender.py::test_provider_has_no_default` — the worker refuses to start without an explicit `ALERT_EMAIL_PROVIDER`, or with `resend` but no key; starts with explicit `console` or complete `resend` | Python | done |
 | `backend/tests/test_settings.py` — `backend/.env` by absolute path; environment overrides the file; secret required and `>= 32` characters; `DATABASE_URL` must be postgres; values never echoed in errors; app refuses to start on invalid settings | Python | exists |
 | Cross-language token fixture ([ts-to-python-token.md](ts-to-python-token.md)) — proves both sides derive the same signature from the same secret | Both | exists (`tests/budgets-token.test.ts`, `backend/tests/test_auth_token.py`) |
 | `backend/tests/test_budgets_spent.py::test_spent_covers_only_current_month` (spec R23) and `::test_month_is_decided_in_utc_not_the_database_timezone` (non-UTC session `TimeZone`, clock near a month boundary) | Python | exists |
-| `tests/env-example.test.ts` — every variable named in `src/server/env.ts` appears in `.env.example`, and every field of the Python `Settings` appears in `backend/.env.example` | TS (Vitest) | planned |
+| `tests/env-example.test.ts` — every key of `envSchema` in `src/server/env.ts` appears in `.env.example` (except the run modes `NODE_ENV`, `TEST_MODE`), and every field of the Python settings classes appears in `backend/.env.example` | TS (Vitest) | exists |
 | `tests/e2e/budgets.spec.ts` — the limit shown in the "limit reached" message equals the `limit` in the API's error (no upsell UI, spec Q28) | E2E | blocked (spec Q24) |
